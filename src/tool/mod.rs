@@ -18,6 +18,10 @@ pub(crate) mod schema_budget;
 mod activate_tool;
 mod activation;
 mod deferred;
+pub mod purpose;
+pub use purpose::PurposePolicy;
+pub mod withhold;
+pub use withhold::{ACCEPT_LARGE_OUTPUT_KEY, accepts_large_output, withheld_call_key};
 
 pub use activate_tool::ActivateTool;
 pub use activation::ToolActivation;
@@ -432,8 +436,13 @@ impl<T: TypedTool + Send + Sync + 'static> Tool for T {
 /// The schema passes through [`schema_budget`] on the way out. That is the
 /// only place every definition is guaranteed to cross, so it is where a
 /// per-tool ceiling belongs — see the module docs for why it is best-effort.
-pub fn render_tool_definition(tool: &dyn Tool) -> Value {
+/// It is likewise the single throat for purpose injection (C-domain §3.1):
+/// `purpose` carries the product's classification verdict per tool.
+pub fn render_tool_definition(tool: &dyn Tool, purpose: Option<&PurposePolicy>) -> Value {
     let mut parameters = tool.schema();
+    if let Some(policy) = purpose {
+        policy.inject(tool.name(), &mut parameters);
+    }
     match schema_budget::fit_schema_to_budget(&mut parameters) {
         schema_budget::FitOutcome::Untouched => {}
         schema_budget::FitOutcome::Compressed(pass) => {
@@ -481,6 +490,10 @@ pub struct ToolRegistry {
     /// here the moment it appears, so [`crate::tool::ActivateTool`] can serve
     /// it on open without ever holding the registry lock inside a call.
     deferred_defs: Arc<std::sync::RwLock<HashMap<String, Value>>>,
+    /// Purpose-injection verdict per tool (C-domain §3.1). `None` = the
+    /// kernel injects nothing (a product that never classifies keeps its
+    /// wire untouched).
+    purpose_policy: Option<purpose::PurposePolicy>,
 }
 
 impl ToolRegistry {
@@ -495,7 +508,10 @@ impl ToolRegistry {
             self.deferred_defs
                 .write()
                 .expect("deferred-defs lock poisoned")
-                .insert(name.clone(), render_tool_definition(tool.as_ref()));
+                .insert(
+                    name.clone(),
+                    render_tool_definition(tool.as_ref(), self.purpose_policy.as_ref()),
+                );
         }
         let tool = if deferred && tool.exposure() != ToolExposure::Deferred {
             Arc::new(DeferredTool::new(tool)) as ToolRef
@@ -503,6 +519,17 @@ impl ToolRegistry {
             tool
         };
         self.tools.insert(name, tool);
+    }
+
+    /// Set the purpose-injection policy (C-domain §3.1). Classification
+    /// lives with the product; the registry only carries the verdict.
+    pub fn set_purpose_policy(&mut self, policy: purpose::PurposePolicy) {
+        self.purpose_policy = Some(policy);
+    }
+
+    /// The purpose-injection verdict this registry renders with, if any.
+    pub fn purpose_policy(&self) -> Option<&purpose::PurposePolicy> {
+        self.purpose_policy.as_ref()
     }
 
     /// Remove a tool from the registry by name.
@@ -522,7 +549,7 @@ impl ToolRegistry {
     pub fn defer(&mut self, name: &str) -> Option<Value> {
         self.deferred.insert(name.to_string());
         let inner = self.tools.get(name)?;
-        let definition = render_tool_definition(inner.as_ref());
+        let definition = render_tool_definition(inner.as_ref(), self.purpose_policy.as_ref());
         self.deferred_defs
             .write()
             .expect("deferred-defs lock poisoned")
@@ -547,7 +574,7 @@ impl ToolRegistry {
         tools.sort_by_key(|t| t.name());
         tools
             .into_iter()
-            .map(|t| render_tool_definition(t.as_ref()))
+            .map(|t| render_tool_definition(t.as_ref(), self.purpose_policy.as_ref()))
             .collect()
     }
 
@@ -599,7 +626,7 @@ impl ToolRegistry {
                 ToolExposure::Deferred => activated_names.contains(&t.name().to_string()),
                 ToolExposure::Hidden => false,
             })
-            .map(|t| render_tool_definition(t.as_ref()))
+            .map(|t| render_tool_definition(t.as_ref(), self.purpose_policy.as_ref()))
             .collect()
     }
 

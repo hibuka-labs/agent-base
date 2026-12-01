@@ -28,6 +28,8 @@ pub struct DefaultPipeline {
     default_tool_timeout_ms: u64,
     tool_timeout_ms: Option<u64>,
     max_output_chars: Option<usize>,
+    /// 闸2 withholding negotiation (C 域 §3.2) — `None` = off.
+    withhold: Option<Arc<crate::tool::withhold::WithholdConfig>>,
 }
 
 impl DefaultPipeline {
@@ -41,7 +43,24 @@ impl DefaultPipeline {
             default_tool_timeout_ms: DEFAULT_TOOL_TIMEOUT_MS,
             tool_timeout_ms,
             max_output_chars,
+            withhold: None,
         }
+    }
+
+    /// Attach the withholding layer (C 域 §3.2). The ledger rides the config,
+    /// so per-call pipelines built from this one share the session's
+    /// negotiated identities.
+    pub fn with_withhold(
+        mut self,
+        withhold: Option<Arc<crate::tool::withhold::WithholdConfig>>,
+    ) -> Self {
+        self.withhold = withhold;
+        self
+    }
+
+    /// The withholding config to hand to a per-call pipeline rebuild.
+    pub fn withhold_config(&self) -> Option<Arc<crate::tool::withhold::WithholdConfig>> {
+        self.withhold.clone()
     }
 
     pub fn with_default_timeout(mut self, timeout_ms: u64) -> Self {
@@ -125,6 +144,29 @@ impl ToolExecutionPipeline for DefaultPipeline {
             }
         };
         let output = output?;
+
+        // 2.5 Withholding negotiation (闸2, C 域 §3.2): an output over the
+        // threshold stays out of context until the caller accepts the cost —
+        // the identical repeat IS the acceptance (identity ignores the
+        // freely reworded `purpose`), or the caller passes the opt-in key.
+        // Released output falls through to the hard cap below unchanged.
+        if let Some(withhold) = &self.withhold {
+            let text = content_text(&output);
+            if text.chars().count() > withhold.threshold_chars {
+                let key = crate::tool::withhold::withheld_call_key(tool.name(), args);
+                let accepted = crate::tool::withhold::accepts_large_output(args)
+                    || withhold.ledger.accepts(&ctx.session_id, key);
+                if !accepted {
+                    withhold.ledger.remember(&ctx.session_id, key);
+                    return Ok(vec![Content::text(
+                        crate::tool::withhold::withheld_receipt(&text, withhold.threshold_chars),
+                    )]);
+                }
+                if crate::tool::withhold::accepts_large_output(args) {
+                    withhold.ledger.remember(&ctx.session_id, key);
+                }
+            }
+        }
 
         // 3. Output size limit — reject by default rather than silently
         // truncating (design §6.5). Tools that want to return a bounded
@@ -684,6 +726,194 @@ mod tests {
         assert!(
             err.to_string().contains("is blocked"),
             "expected block message, got: {err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod withhold_tests {
+    //! 闸2 acceptance (C 域 §3.2): over-threshold output negotiates before
+    //! entering context; the two release paths; the hard cap stays armed.
+
+    use super::*;
+    use crate::tool::withhold::{WithholdConfig, withheld_receipt};
+    use serde_json::json;
+
+    fn ctx() -> ToolContext {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        ToolContext {
+            session_id: crate::types::SessionId::new(7),
+            user_event_tx: tx,
+            llm_client: None,
+            session_store: None,
+            language: crate::types::Language::En,
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            max_output_chars: None,
+            exec_clock: crate::tool::ExecClock::default(),
+            waiting_for_human: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            event_bus: crate::engine::EventBus::new(1),
+        }
+    }
+
+    struct Echo;
+    #[async_trait]
+    impl Tool for Echo {
+        fn name(&self) -> &'static str {
+            "echo"
+        }
+        fn description(&self) -> &'static str {
+            "echo"
+        }
+        fn schema(&self) -> Value {
+            json!({})
+        }
+        async fn call(&self, args: &Value, _ctx: &ToolContext) -> AgentResult<Vec<Content>> {
+            Ok(vec![Content::text(
+                args.get("msg").and_then(|v| v.as_str()).unwrap_or("ok"),
+            )])
+        }
+    }
+
+    fn pipeline_with(threshold: usize, max_chars: Option<usize>) -> DefaultPipeline {
+        DefaultPipeline::new(None, None, max_chars)
+            .with_withhold(Some(Arc::new(WithholdConfig::new(threshold))))
+    }
+
+    #[tokio::test]
+    async fn over_threshold_output_is_withheld_with_a_receipt() {
+        let pipeline = pipeline_with(100, None);
+        let big = "x".repeat(500);
+        let out = pipeline
+            .execute(&Echo, &json!({ "msg": big }), &ctx())
+            .await
+            .unwrap();
+        let text = content_text(&out);
+        assert!(
+            text.starts_with("[Output Withheld]"),
+            "the receipt replaces the result: {text}"
+        );
+        assert!(!text.contains("xxxxx"), "the payload must not leak: {text}");
+    }
+
+    #[tokio::test]
+    async fn small_output_passes_untouched() {
+        let pipeline = pipeline_with(100, None);
+        let out = pipeline
+            .execute(&Echo, &json!({ "msg": "small" }), &ctx())
+            .await
+            .unwrap();
+        assert_eq!(content_text(&out), "small");
+    }
+
+    #[tokio::test]
+    async fn an_identical_repeat_releases_and_keeps_releasing() {
+        let pipeline = pipeline_with(100, None);
+        let big = "x".repeat(500);
+        // call 1: withheld (and remembered).
+        let first = content_text(
+            &pipeline
+                .execute(
+                    &Echo,
+                    &json!({ "msg": big, "purpose": "first wording" }),
+                    &ctx(),
+                )
+                .await
+                .unwrap(),
+        );
+        assert!(first.starts_with("[Output Withheld]"));
+        // call 2: the identical repeat IS the acceptance — purpose may be
+        // reworded, identity ignores it (原样重调 = 接受).
+        let second = content_text(
+            &pipeline
+                .execute(
+                    &Echo,
+                    &json!({ "msg": big, "purpose": "some other words" }),
+                    &ctx(),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(second, big, "the repeat must release the output");
+        // call 3: kept releasing (二次不扣).
+        let third = content_text(
+            &pipeline
+                .execute(&Echo, &json!({ "msg": big }), &ctx())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(third, big, "no second withholding");
+    }
+
+    #[tokio::test]
+    async fn the_opt_in_flag_releases_and_is_remembered() {
+        let pipeline = pipeline_with(100, None);
+        let big = "y".repeat(500);
+        let released = content_text(
+            &pipeline
+                .execute(
+                    &Echo,
+                    &json!({ "msg": big, "accept_large_output": true }),
+                    &ctx(),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(released, big, "the flag must release");
+        let again = content_text(
+            &pipeline
+                .execute(&Echo, &json!({ "msg": big }), &ctx())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(again, big, "the accepted identity is remembered");
+    }
+
+    #[tokio::test]
+    async fn released_output_still_hits_the_hard_cap() {
+        // 三道闸边界: 闸2 releases, 闸3 (the engine's hard cap) still
+        // rejects — release never bypasses the last line.
+        let pipeline = pipeline_with(100, Some(50));
+        let big = "z".repeat(500);
+        let err = pipeline
+            .execute(
+                &Echo,
+                &json!({ "msg": big, "accept_large_output": true }),
+                &ctx(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AgentError::ToolOutputTooLarge { .. }),
+            "expected the hard cap, got: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_without_purpose_still_executes() {
+        // Schema-required is wire pressure only (C 域 §3.1: 执行宽容) — a
+        // missing purpose never blocks the call.
+        let pipeline = pipeline_with(100, None);
+        let out = pipeline
+            .execute(&Echo, &json!({ "msg": "fine" }), &ctx())
+            .await
+            .unwrap();
+        assert_eq!(content_text(&out), "fine");
+    }
+
+    #[tokio::test]
+    async fn the_receipt_matches_the_single_source_estimator() {
+        let pipeline = pipeline_with(100, None);
+        let big = "x".repeat(500);
+        let text = content_text(
+            &pipeline
+                .execute(&Echo, &json!({ "msg": big }), &ctx())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            text,
+            withheld_receipt(&big, 100),
+            "same function, same numbers"
         );
     }
 }

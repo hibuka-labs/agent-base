@@ -225,6 +225,23 @@ impl AgentBuilder {
         self
     }
 
+    /// Purpose-injection policy for the tool definitions (C-domain §3.1).
+    /// Classification lives with the product; the kernel injects at the
+    /// definition throat only where the policy says so.
+    pub fn purpose_policy(mut self, policy: crate::tool::PurposePolicy) -> Self {
+        self.tools.set_purpose_policy(policy);
+        self
+    }
+
+    /// 闸2 withholding threshold (C 域 §3.2) — outputs over this many chars
+    /// negotiate before entering context. Pairs with
+    /// [`Self::max_tool_output_chars`] (闸3): threshold below the cap keeps
+    /// the negotiable zone real.
+    pub fn tool_output_withhold_threshold(mut self, chars: usize) -> Self {
+        self.config.tool.tool_output_withhold_threshold = Some(chars);
+        self
+    }
+
     pub fn register_tool(mut self, tool: impl Tool + 'static) -> Self {
         self.tools.register(tool);
         self
@@ -369,6 +386,11 @@ impl AgentBuilder {
 
         let llm_engine = super::runtime::LlmEngine::new(self.provider.clone(), event_bus.clone());
 
+        let withhold_config = self
+            .config
+            .tool
+            .tool_output_withhold_threshold
+            .map(|chars| std::sync::Arc::new(crate::tool::withhold::WithholdConfig::new(chars)));
         let mut tool_engine = super::runtime::ToolEngine::new(
             self.tools,
             self.approval_handler,
@@ -379,6 +401,7 @@ impl AgentBuilder {
         if let Some(handler) = self.invalid_args_handler {
             tool_engine = tool_engine.with_invalid_args_handler(handler);
         }
+        tool_engine = tool_engine.with_withhold(withhold_config);
 
         // Interaction defaults: fail-closed when the product mounts no
         // channel; the standard watchdog when it sets no deadline.
@@ -548,6 +571,23 @@ mod tests {
         let builder = b().tool_timeout(5_000).max_tool_output_chars(1_024);
         assert_eq!(builder.config.tool.tool_timeout_ms, Some(5_000));
         assert_eq!(builder.config.tool.max_tool_output_chars, Some(1_024));
+    }
+
+    #[test]
+    fn withhold_threshold_sets_config() {
+        let builder = b().tool_output_withhold_threshold(8_000);
+        assert_eq!(
+            builder.config.tool.tool_output_withhold_threshold,
+            Some(8_000)
+        );
+    }
+
+    #[test]
+    fn purpose_policy_reaches_the_registry() {
+        let builder = b().purpose_policy(crate::tool::PurposePolicy::new(["read_file"], true));
+        let policy = builder.tools.purpose_policy().expect("policy must land");
+        assert!(policy.requires_purpose("edit_file"));
+        assert!(!policy.requires_purpose("read_file"));
     }
 
     #[test]

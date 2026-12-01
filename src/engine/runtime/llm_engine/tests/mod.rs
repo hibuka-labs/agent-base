@@ -976,3 +976,130 @@ fn standalone_provider_handle_resolves_its_initial() {
     let handle = ProviderHandle::new(Arc::new(StubProvider("model-x")));
     assert_eq!(handle.current().info().model, "model-x");
 }
+
+// ── purpose wire red lines (C 域 §3.1): the MiniMax args-leak family ──
+
+/// Replay of the clean variant of the llm-proxy dumps shape: a named call's
+/// args split across deltas while a phantom bucket (index but no name)
+/// rides alongside — and the args carry the injected `purpose`. protects:
+/// the assembler keeps fragments per bucket and the declaration survives
+/// byte-exact (history is not rewritten in passing). fails_when=purpose
+/// args come back mangled or merged across buckets.
+#[tokio::test]
+async fn process_stream_assembles_purpose_bearing_args_byte_exact() {
+    let bus = EventBus::new(16);
+    let engine = LlmEngine::new(Arc::new(StubProvider("x")), bus.clone());
+    let head = "{\"path\":\"a.rs\",\"old\":\"x\",\"purp";
+    let tail = "ose\":\"fix the typo\"}";
+    let chunks = vec![
+        Ok(StreamChunk::ToolCall(serde_json::json!({
+            "delta": { "tool_calls": [
+                { "index": 0, "id": "c1", "function": { "name": "edit_file", "arguments": head } }
+            ] }
+        }))),
+        Ok(StreamChunk::ToolCall(serde_json::json!({
+            "delta": { "tool_calls": [
+                { "index": 1, "id": "", "function": { "name": "", "arguments": "" } }
+            ] }
+        }))),
+        Ok(StreamChunk::ToolCall(serde_json::json!({
+            "delta": { "tool_calls": [
+                { "index": 0, "function": { "arguments": tail } }
+            ] }
+        }))),
+        Ok(StreamChunk::Stop {
+            finish_reason: Some("tool_calls".into()),
+        }),
+    ];
+    let stream = Box::pin(futures_util::stream::iter(chunks));
+    let mut rx = bus.subscribe();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let result = engine
+        .process_stream(
+            &SessionId::new(1),
+            stream,
+            tracing::Span::none(),
+            &mut rx,
+            std::sync::Arc::new(std::sync::Mutex::new(|_e| Ok(()))),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.tool_calls.len(), 1, "the phantom bucket is dropped");
+    assert_eq!(
+        result.tool_calls[0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+        format!("{head}{tail}"),
+        "purpose-bearing args must assemble byte-exact"
+    );
+}
+
+/// Replay of the llm-proxy dump cfd4eae4 pathology (MiniMax-M3.1-Flash):
+/// the tail of a tool block's arguments arrives AFTER the block's stop,
+/// under the NEXT block's index, while the provider still reports a normal
+/// tool_calls finish. protects: a leaked tail joins NO call — the named
+/// bucket keeps its dangling head (the truncation guard upstream catches
+/// it) and the tail fragment lands nowhere. fails_when=the assembler papers
+/// over the leak into one plausible-looking `purpose` argument.
+#[tokio::test]
+async fn process_stream_keeps_a_leaked_args_tail_out_of_every_call() {
+    let bus = EventBus::new(16);
+    let engine = LlmEngine::new(Arc::new(StubProvider("x")), bus.clone());
+    let head = "{\"path\":\"a.rs\",\"purp";
+    let leaked_tail = "ose\":\"fix the typo\"}";
+    let chunks = vec![
+        Ok(StreamChunk::ToolCall(serde_json::json!({
+            "delta": { "tool_calls": [
+                { "index": 0, "id": "c1", "function": { "name": "edit_file", "arguments": head } }
+            ] }
+        }))),
+        Ok(StreamChunk::ToolCall(serde_json::json!({
+            "delta": { "tool_calls": [
+                { "index": 1, "id": "", "function": { "name": "", "arguments": "" } }
+            ] }
+        }))),
+        // The leak: the args tail of bucket 0 under bucket 1's index.
+        Ok(StreamChunk::ToolCall(serde_json::json!({
+            "delta": { "tool_calls": [
+                { "index": 1, "function": { "arguments": leaked_tail } }
+            ] }
+        }))),
+        Ok(StreamChunk::Stop {
+            finish_reason: Some("tool_calls".into()),
+        }),
+    ];
+    let stream = Box::pin(futures_util::stream::iter(chunks));
+    let mut rx = bus.subscribe();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let result = engine
+        .process_stream(
+            &SessionId::new(1),
+            stream,
+            tracing::Span::none(),
+            &mut rx,
+            std::sync::Arc::new(std::sync::Mutex::new(|_e| Ok(()))),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.tool_calls.len(),
+        1,
+        "only the named bucket is a call"
+    );
+    for call in &result.tool_calls {
+        let args = call["function"]["arguments"].as_str().unwrap();
+        assert!(
+            !args.contains("fix the typo"),
+            "the leaked tail must join no call: {args}"
+        );
+    }
+    assert_eq!(
+        result.tool_calls[0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+        head,
+        "each bucket keeps exactly its own fragments"
+    );
+}

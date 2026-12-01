@@ -31,6 +31,16 @@ impl ToolEngine {
         }
     }
 
+    /// Attach the 闸2 withholding layer (C 域 §3.2) to this engine's
+    /// pipeline — per-call pipelines rebuilt from it share the ledger.
+    pub fn with_withhold(
+        mut self,
+        withhold: Option<Arc<crate::tool::withhold::WithholdConfig>>,
+    ) -> Self {
+        self.pipeline = self.pipeline.with_withhold(withhold);
+        self
+    }
+
     #[allow(dead_code)]
     pub async fn definitions(&self) -> Vec<Value> {
         self.tools.read().await.definitions()

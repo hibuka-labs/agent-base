@@ -186,6 +186,9 @@ pub struct ToolConfig {
     pub default_tool_timeout_ms: u64,
     pub tool_timeout_ms: Option<u64>,
     pub max_tool_output_chars: Option<usize>,
+    /// 闸2 withholding threshold (C 域 §3.2): outputs over this many chars
+    /// negotiate before entering context. `None` = the layer is off.
+    pub tool_output_withhold_threshold: Option<usize>,
     pub tool_error_retry_prompt: Option<String>,
 }
 
@@ -195,6 +198,7 @@ impl Default for ToolConfig {
             default_tool_timeout_ms: DEFAULT_TOOL_TIMEOUT_MS,
             tool_timeout_ms: None,
             max_tool_output_chars: None,
+            tool_output_withhold_threshold: None,
             tool_error_retry_prompt: None,
         }
     }

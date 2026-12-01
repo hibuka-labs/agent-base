@@ -711,3 +711,141 @@ fn a_tool_deferred_before_registration_is_still_deferred() {
         .collect();
     assert_eq!(names, vec!["late"], "and it mounts once opened");
 }
+
+// ── Purpose injection at the definition throat (C-domain §3.1) ─────
+
+struct SchemaTool(&'static str, serde_json::Value);
+#[async_trait]
+impl Tool for SchemaTool {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn description(&self) -> &'static str {
+        ""
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.1.clone()
+    }
+    async fn call(
+        &self,
+        _args: &serde_json::Value,
+        _ctx: &ToolContext,
+    ) -> AgentResult<Vec<Content>> {
+        Ok(vec![])
+    }
+}
+
+fn object_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": { "path": { "type": "string" } },
+        "required": ["path"]
+    })
+}
+
+/// protects: the definition throat is the single injection point — a
+/// write-class tool's rendered definition carries the bare
+/// `{"type":"string"}` purpose property and the name in `required`, so the
+/// provider forces the model to declare intent before mutating anything.
+/// fails_when=the rendered definition lacks purpose. why_new=the mechanism
+/// is new (C-domain §3.1). seam=render_tool_definition -> provider request;
+/// no_claim=that the classification table picks the right tools.
+#[test]
+fn the_definition_throat_injects_purpose_for_write_class_tools() {
+    let policy = PurposePolicy::new(["read_file"], true);
+    let def = render_tool_definition(&SchemaTool("edit_file", object_schema()), Some(&policy));
+    let parameters = &def["function"]["parameters"];
+    assert_eq!(
+        parameters["properties"]["purpose"],
+        serde_json::json!({ "type": "string" })
+    );
+    assert!(
+        parameters["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("purpose")),
+        "purpose must ride required: {parameters}"
+    );
+}
+
+/// protects: the read-class side of the classification table (the optional
+/// column) sees zero injection at the same throat. fails_when=a read tool's
+/// definition grows a purpose parameter. no_claim=which tools are reads.
+#[test]
+fn the_definition_throat_leaves_read_class_tools_untouched() {
+    let policy = PurposePolicy::new(["read_file"], true);
+    let def = render_tool_definition(&SchemaTool("read_file", object_schema()), Some(&policy));
+    let parameters = &def["function"]["parameters"];
+    assert!(
+        parameters
+            .get("properties")
+            .and_then(|p| p.get("purpose"))
+            .is_none(),
+        "read-class must not gain purpose: {parameters}"
+    );
+}
+
+/// protects: the registry forwards its policy at every render — the
+/// definitions that reach the provider agree with the verdict per tool.
+/// fails_when=the registry drops the policy and one class leaks into the
+/// other's wire.
+#[test]
+fn registry_definitions_carry_the_policy_verdict() {
+    let mut r = ToolRegistry::default();
+    r.set_purpose_policy(PurposePolicy::new(["read_file"], true));
+    r.register(SchemaTool("edit_file", object_schema()));
+    r.register(SchemaTool("read_file", object_schema()));
+
+    let defs = r.definitions();
+    for def in &defs {
+        let name = def["function"]["name"].as_str().unwrap();
+        let purpose = def["function"]["parameters"]
+            .get("properties")
+            .and_then(|p| p.get("purpose"));
+        match name {
+            "edit_file" => assert!(purpose.is_some(), "write-class must inject"),
+            "read_file" => assert!(purpose.is_none(), "read-class must not inject"),
+            other => panic!("unexpected tool {other}"),
+        }
+    }
+}
+
+/// protects: exemption 3 — a Hidden tool is not model-visible and never
+/// reaches definitions, so it is exempt from the whole conversation.
+/// fails_when=a hidden tool appears in the wire definitions.
+#[test]
+fn hidden_tools_never_reach_definitions() {
+    let mut r = ToolRegistry::default();
+    r.set_purpose_policy(PurposePolicy {
+        default_required: true,
+        ..Default::default()
+    });
+    r.register(ExposureTool("ghost", ToolExposure::Hidden));
+
+    let defs = r.definitions_filtered(&default_ctx());
+    assert!(
+        defs.iter()
+            .all(|d| d["function"]["name"].as_str() != Some("ghost")),
+        "hidden tools must not be rendered"
+    );
+}
+
+/// protects: the deferred catalog agrees with the wire — a tool opened via
+/// activate_tool carries purpose in the definition it was served, so the
+/// model is told to declare it before the call, not after. fails_when=the
+/// deferred definition and the mounted definition disagree.
+#[test]
+fn deferred_definitions_carry_purpose_too() {
+    let mut r = ToolRegistry::default();
+    r.set_purpose_policy(PurposePolicy::new(["read_file"], true));
+    r.register(SchemaTool("add_tool", object_schema()));
+
+    let def = r
+        .defer("add_tool")
+        .expect("registered, so a definition comes back");
+    assert!(
+        def["function"]["parameters"]["properties"]["purpose"].is_object(),
+        "the deferred catalog must carry the injected purpose: {def}"
+    );
+}

@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn the_rendered_definition_is_the_inner_tools() {
         let deferred = DeferredTool::new(Arc::new(Named("late", ToolExposure::Direct)));
-        let def = render_tool_definition(&deferred);
+        let def = render_tool_definition(&deferred, None);
         assert_eq!(def["function"]["name"], "late");
         assert_eq!(def["function"]["description"], "inner description");
         assert_eq!(

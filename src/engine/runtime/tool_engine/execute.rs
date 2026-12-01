@@ -90,7 +90,8 @@ impl ToolEngine {
                     self.pipeline.policy(),
                     ctx.tool_timeout_ms,
                     ctx.max_output_chars,
-                );
+                )
+                .with_withhold(self.pipeline.withhold_config());
 
                 let future = pipeline.execute(tool.as_ref(), args, &tool_context);
                 tokio::pin!(future);

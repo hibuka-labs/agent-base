@@ -349,7 +349,8 @@ impl ToolEngine {
                     pipeline.policy(),
                     ctx.tool_timeout_ms,
                     ctx.max_output_chars,
-                );
+                )
+                .with_withhold(pipeline.withhold_config());
 
                 tracing::info!(
                     session_id = session_id.id,
