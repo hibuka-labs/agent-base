@@ -916,4 +916,61 @@ mod withhold_tests {
             "same function, same numbers"
         );
     }
+
+    /// protects: the 三道闸 boundary in the production shape — the withhold
+    /// threshold sits BELOW the hard cap (phimint wires half the cap under
+    /// it), so an oversized result negotiates first and STILL meets 闸3 once
+    /// released. Both release paths run the gauntlet: the identical repeat
+    /// (原样重调 = 接受) and the opt-in flag. A released result AT the cap
+    /// passes — the last line rejects only what is actually over.
+    /// fails_when: an accepted call bypasses the hard cap, or the cap
+    /// over-rejects what the withholding layer legitimately released.
+    /// no_claim: tools' own self-limiting (闸1).
+    #[tokio::test]
+    async fn the_gates_boundary_release_never_bypasses_the_hard_cap() {
+        let pipeline = pipeline_with(80, Some(100));
+        let over = "z".repeat(120); // over the cap: negotiates first, then 闸3
+        // release path 1: the identical repeat IS the acceptance.
+        let first = content_text(
+            &pipeline
+                .execute(&Echo, &json!({ "msg": over }), &ctx())
+                .await
+                .unwrap(),
+        );
+        assert!(first.starts_with("[Output Withheld]"), "{first}");
+        let err = pipeline
+            .execute(&Echo, &json!({ "msg": over }), &ctx())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AgentError::ToolOutputTooLarge { .. }),
+            "the repeat release must still hit 闸3: {err:?}"
+        );
+        // release path 2: the opt-in flag.
+        let err = pipeline
+            .execute(
+                &Echo,
+                &json!({ "msg": over, "accept_large_output": true }),
+                &ctx(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AgentError::ToolOutputTooLarge { .. }),
+            "the flag release must still hit 闸3: {err:?}"
+        );
+        // boundary: a released result at the cap is let through.
+        let at_cap = "y".repeat(100);
+        let out = content_text(
+            &pipeline
+                .execute(
+                    &Echo,
+                    &json!({ "msg": at_cap, "accept_large_output": true }),
+                    &ctx(),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(out, at_cap, "at the cap is not over the cap");
+    }
 }

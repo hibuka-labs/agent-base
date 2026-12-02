@@ -353,4 +353,45 @@ mod negotiation {
         );
         assert!(receipt.len() < 1_000, "the receipt must be cheap");
     }
+
+    /// protects: the receipt prices acceptance with the ONE estimator — the
+    /// figure it quotes is the figure the context accounting will charge
+    /// when the output is released (估价同源: 回执与记账走同一函数). Both
+    /// estimator entry points are pinned: a hand-rolled formula on the
+    /// receipt side, or a fork on the message-accounting side, breaks the
+    /// equality.
+    /// fails_when: the receipt quotes anything but `estimate_tokens`, or
+    /// the message-level bill for the same payload drifts off it.
+    #[test]
+    fn the_receipts_token_cost_is_the_cost_acceptance_charges() {
+        // Mixed script: both estimator rates are live.
+        let output = "区 mix ".repeat(700);
+        let receipt = withheld_receipt(&output, 1_000);
+        let quoted = receipt_token_number(&receipt);
+        assert_eq!(
+            quoted,
+            crate::ContextWindowManager::estimate_tokens(&output),
+            "the receipt must quote the text-level estimator: {receipt}"
+        );
+        // What the released output's Tool message adds to the context bill.
+        let billed =
+            crate::estimate_messages_tokens(&[crate::types::ChatMessage::tool("call_1", &output)])
+                - crate::estimate_messages_tokens(&[crate::types::ChatMessage::tool("call_1", "")]);
+        assert_eq!(
+            quoted, billed,
+            "the receipt and the context accounting must bill one estimator: {receipt}"
+        );
+    }
+
+    /// The `~N tokens` figure out of a receipt — parsed, not substring-
+    /// matched, so a coincidental number cannot pass.
+    fn receipt_token_number(receipt: &str) -> usize {
+        receipt
+            .split('~')
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .expect("the receipt quotes ~N tokens")
+            .parse()
+            .expect("the token figure is a number")
+    }
 }
