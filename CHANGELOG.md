@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-04
+
+### Added
+- **A tool call can say WHY it happens.** A tool definition may require a
+  `purpose` parameter — one short phrase naming the reason for the call.
+  The kernel owns the single injection throat (`render_tool_definition`); the
+  product owns WHICH tools are writes, through a `PurposePolicy` it builds
+  from its own classification table. The kernel never learns that any
+  particular tool is a write.
+
+  The injected body is deliberately bare (`{"type": "string"}`, no
+  description) and deliberately has no `maxLength`: schema-keyword dialect
+  differences are a known wire hazard — an unknown keyword 400s the whole
+  request. Length discipline is prompt guidance plus audit-side truncation.
+
+  `default_required` is the fail-safe: a tool nobody classified counts as a
+  write until explicitly downgraded. A product that leaves the policy off
+  entirely sees no injection at all.
+
+- **Large output can be withheld, and the tool may negotiate for it.**
+  Three gates now, where there was one: the tool's own `max_output_chars` →
+  withholding negotiation → the engine's 16K whole-message refusal. The
+  negotiation is not a wall: repeating the IDENTICAL call releases the
+  result, and an explicit opt-in flag releases it too. The receipt prices
+  the acceptance; the context accounting bills it — one estimator, pinned
+  against both entry points so a hand-rolled formula on either side, or a
+  fork between them, goes red.
+
+### Changed
+- **Dependency requirements bumped.** `llm-trait` 0.2.0 → 0.3.0 and
+  `llm-unified` 0.3.0 → 0.3.2, keeping the family on a single version of
+  each crate.
+
 ## [0.16.1] - 2026-11-22
 
 ### Fixed
