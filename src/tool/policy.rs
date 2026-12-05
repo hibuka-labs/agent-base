@@ -113,6 +113,21 @@ pub trait ToolPolicy: Send + Sync {
         let _ = (tool_name, args, result, ctx);
         Ok(())
     }
+
+    /// Called right after [`Self::after_call`] on the success path; a returned
+    /// line is appended to the tool result as one more text content. This is
+    /// the only output-shaping right a policy gets: after_call can observe but
+    /// not modify, and a harness that mounts tools on events needs to say so
+    /// in-band (a silent mount is easy to miss mid-session). Keep it one line.
+    fn after_call_hint(
+        &self,
+        _tool_name: &str,
+        _args: &Value,
+        _result: &[Content],
+        _ctx: &ToolContext,
+    ) -> Option<String> {
+        None
+    }
 }
 
 /// A [`ToolPolicy`] that requires approval for every tool call.

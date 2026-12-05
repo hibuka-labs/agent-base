@@ -331,7 +331,13 @@ impl ToolEngine {
         // Owned handle out, lock released before the call — see `execute_tool`:
         // the registry lock must not be held across `tool.call`, or a
         // self-registering tool deadlocks on `registry.write()`.
-        let tool = { tools.read().await.get(name) };
+        let tool = {
+            let guard = tools.read().await;
+            // The call gate (tool-adjustment-design §3.2/§3.8), same rule as
+            // the single path — the registry owns it.
+            guard.gate_call(name)?;
+            guard.get(name)
+        };
         tracing::info!(
             session_id = session_id.id,
             tool = name,

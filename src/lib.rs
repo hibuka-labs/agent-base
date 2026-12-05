@@ -19,7 +19,8 @@ pub mod prelude {
     pub use crate::llm::{ChatResponse, ChatStream};
     pub use crate::tool::{
         AutoContinueTool, Content, DenyAllToolPolicy, ExecClock, ExecPauseGuard, PurposePolicy,
-        Tool, ToolContext, ToolDecision, ToolMetadata, ToolPolicy, ToolRegistry, TypedTool,
+        PurposeVerdict, Tool, ToolContext, ToolDecision, ToolMetadata, ToolPolicy, ToolRegistry,
+        TypedTool,
     };
     pub use crate::types::{
         AgentConfig, AgentError, AgentResult, ChatMessage, FinishReason, Language, Message,
@@ -58,9 +59,9 @@ pub use engine::{
 // Tools
 // ---------------------------------------------------------------------------
 pub use tool::{
-    ActivateTool, ActivationContext, AutoContinueTool, Content, DeferredTool, DenyAllToolPolicy,
-    ExecClock, ExecPauseGuard, PurposePolicy, Tool, ToolActivation, ToolContext, ToolDecision,
-    ToolExposure, ToolMetadata, ToolPolicy, ToolRegistry, TypedTool, UpdatePlanTool,
+    ActivationContext, AutoContinueTool, Content, DeferredTool, DenyAllToolPolicy, ExecClock,
+    ExecPauseGuard, PurposePolicy, PurposeVerdict, Tool, ToolActivation, ToolContext, ToolDecision,
+    ToolExposure, ToolMetadata, ToolPolicy, ToolRegistry, ToolSearch, TypedTool, UpdatePlanTool,
 };
 
 // ---------------------------------------------------------------------------

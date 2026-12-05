@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 // Arithmetic tools
 // ---------------------------------------------------------------------------
 
-struct AddTool;
+struct ToolRegister;
 
 #[async_trait]
-impl Tool for AddTool {
+impl Tool for ToolRegister {
     fn name(&self) -> &'static str {
         "add"
     }
@@ -319,7 +319,7 @@ async fn main() -> AgentResult<()> {
         .system_prompt(SYSTEM_PROMPT)
         .enable_thought(false)
         .enable_thinking(false)
-        .register_tool(AddTool)
+        .register_tool(ToolRegister)
         .register_tool(SubtractTool)
         .register_tool(MultiplyTool)
         .register_tool(DivideTool)

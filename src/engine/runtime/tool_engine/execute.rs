@@ -72,11 +72,18 @@ impl ToolEngine {
         );
         // Take an owned handle and **drop the registry lock before the call**.
         // A tool that registers another tool from inside `call` (e.g. phimint's
-        // `add_tool` mounting a script tool) needs `registry.write()`, and a read
+        // `tool_register` mounting a script tool) needs `registry.write()`, and a read
         // lock held across the call deadlocks that write forever — observed as a
         // bogus `[Tool Timeout]` after the mount had already saved its entry
         // (acceptance session 20261018_29e1e182).
-        let tool = { self.tools.read().await.get(name) };
+        let tool = {
+            let guard = self.tools.read().await;
+            // The call gate (tool-adjustment-design §3.2/§3.8): a Deferred
+            // tool is callable only once opened — the model gets the reopen
+            // narrative, never a mystery or a silent execution.
+            guard.gate_call(name)?;
+            guard.get(name)
+        };
         let tool_result = match tool {
             Some(tool) => {
                 tracing::debug!(

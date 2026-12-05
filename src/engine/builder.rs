@@ -43,7 +43,7 @@ pub struct AgentBuilder {
     /// unbounded human time.
     interact_timeout: Option<Option<Duration>>,
     /// Which `Deferred` tools the model may open this session. A product that
-    /// registers [`crate::tool::ActivateTool`] MUST pass the same set it gave
+    /// registers [`crate::tool::ToolSearch`] MUST pass the same set it gave
     /// that tool, or openings land in a set the engine never reads.
     activation: crate::tool::ToolActivation,
 }
@@ -75,10 +75,20 @@ impl AgentBuilder {
     }
 
     /// Share the session's tool-activation set with the engine. See the field
-    /// docs: a product that registers [`crate::tool::ActivateTool`] must hand
-    /// that tool this same set.
+    /// docs: a product that registers [`crate::tool::ToolSearch`] must hand
+    /// that tool this same set. The registry gets it too — the call gate
+    /// (tool-adjustment-design §3.2) reads it there.
     pub fn with_tool_activation(mut self, activation: crate::tool::ToolActivation) -> Self {
+        self.tools.set_activation(activation.clone());
         self.activation = activation;
+        self
+    }
+
+    /// Feed the rename map (old -> current): a call to a retired name fails
+    /// with the migration narrative instead of a bare not-found. The rename
+    /// batch's user-facing story (tool-adjustment-design §3.8).
+    pub fn with_renames(mut self, renames: std::collections::HashMap<String, String>) -> Self {
+        self.tools.set_renames(renames);
         self
     }
 
@@ -87,7 +97,7 @@ impl AgentBuilder {
     /// until then.
     ///
     /// Returns the tool's rendered wire definition, which is what
-    /// [`crate::tool::ActivateTool`] hands back when the model opens it. The
+    /// [`crate::tool::ToolSearch`] hands back when the model opens it. The
     /// product needs that here because the tools worth deferring are built
     /// inside the framework's own builder — it never holds the instances, so
     /// it cannot render them itself. `None` when the name is not registered.
@@ -584,7 +594,12 @@ mod tests {
 
     #[test]
     fn purpose_policy_reaches_the_registry() {
-        let builder = b().purpose_policy(crate::tool::PurposePolicy::new(["read_file"], true));
+        let builder = b().purpose_policy(crate::tool::PurposePolicy::new(
+            &[],
+            &[],
+            &["read_file"],
+            true,
+        ));
         let policy = builder.tools.purpose_policy().expect("policy must land");
         assert!(policy.requires_purpose("edit_file"));
         assert!(!policy.requires_purpose("read_file"));
@@ -670,7 +685,7 @@ mod tests {
     }
 
     /// Value: protects=the one hand-off that makes opening a tool worth a turn —
-    /// the set `activate_tool` writes to must be the set the engine reads from,
+    /// the set `tool_search` writes to must be the set the engine reads from,
     /// or every open lands somewhere nobody looks and the roster silently does
     /// nothing. fails_when=the builder keeps its own set instead of the one it
     /// was handed. why_new=the field is new. seam=AgentBuilder -> RuntimeCore;
@@ -690,7 +705,7 @@ mod tests {
                 .activation
                 .snapshot()
                 .contains(&"browser_navigate".to_string()),
-            "the engine must read the set the product's ActivateTool writes to"
+            "the engine must read the set the product's ToolSearch writes to"
         );
     }
 
@@ -731,7 +746,7 @@ mod tests {
             .expect("a registered name is deferred and hands back its definition");
         assert_eq!(
             definition["function"]["name"], "browser_navigate",
-            "the definition is the tool's own — this is what ActivateTool serves"
+            "the definition is the tool's own — this is what ToolSearch serves"
         );
         assert!(
             builder.defer_tool("no_such_tool").is_none(),

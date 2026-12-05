@@ -29,7 +29,7 @@ impl DeferredTool {
     }
 
     /// The wrapped tool, for a caller that needs the real one (the roster and
-    /// `activate_tool`'s candidates are both rendered from it).
+    /// `tool_search`'s candidates are both rendered from it).
     pub fn inner(&self) -> Arc<dyn Tool> {
         Arc::clone(&self.inner)
     }
@@ -185,12 +185,13 @@ mod tests {
         open.current_tools = vec!["late".to_string()];
         assert_eq!(
             names(&open),
-            vec!["late".to_string(), "plain".to_string()],
-            "and once opened it is on the request like any other"
+            vec!["plain".to_string(), "late".to_string()],
+            "and once opened it is on the request — after the Direct block \
+             (cache discipline, tool-adjustment-design §4.4)"
         );
     }
 
-    /// Value: protects=what `activate_tool` hands back — it renders from the
+    /// Value: protects=what `tool_search` hands back — it renders from the
     /// wrapper, so the wrapper must reach the inner tool's real definition or
     /// the model gets a blank schema and calls blind; fails_when=the rendered
     /// definition loses the inner's arguments. why_new=the wrapper is new.

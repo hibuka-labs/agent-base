@@ -612,8 +612,9 @@ fn definitions_filtered_honours_the_session_openings() {
         .collect();
     assert_eq!(
         names,
-        vec!["deferred_b", "direct_a"],
-        "the opened one comes back and the unopened one does not"
+        vec!["direct_a", "deferred_b"],
+        "the opened one comes back and the unopened one does not — Direct \
+         block first, opened tail after (cache discipline, §4.4)"
     );
 }
 
@@ -744,20 +745,20 @@ fn object_schema() -> serde_json::Value {
 }
 
 /// protects: the definition throat is the single injection point — a
-/// write-class tool's rendered definition carries the bare
-/// `{"type":"string"}` purpose property and the name in `required`, so the
-/// provider forces the model to declare intent before mutating anything.
-/// fails_when=the rendered definition lacks purpose. why_new=the mechanism
-/// is new (C-domain §3.1). seam=render_tool_definition -> provider request;
-/// no_claim=that the classification table picks the right tools.
+/// required-class tool's rendered definition carries the typed
+/// `purpose` property (with its one-line guide) and the name in `required`,
+/// so the provider forces the model to declare intent before mutating
+/// anything. fails_when=the rendered definition lacks purpose. why_new=the
+/// mechanism is new (C-domain §3.1). seam=render_tool_definition -> provider
+/// request; no_claim=that the classification table picks the right tools.
 #[test]
 fn the_definition_throat_injects_purpose_for_write_class_tools() {
-    let policy = PurposePolicy::new(["read_file"], true);
+    let policy = PurposePolicy::new(&[], &[], &["read_file"], true);
     let def = render_tool_definition(&SchemaTool("edit_file", object_schema()), Some(&policy));
     let parameters = &def["function"]["parameters"];
     assert_eq!(
         parameters["properties"]["purpose"],
-        serde_json::json!({ "type": "string" })
+        crate::tool::purpose::purpose_schema_property()
     );
     assert!(
         parameters["required"]
@@ -774,7 +775,7 @@ fn the_definition_throat_injects_purpose_for_write_class_tools() {
 /// definition grows a purpose parameter. no_claim=which tools are reads.
 #[test]
 fn the_definition_throat_leaves_read_class_tools_untouched() {
-    let policy = PurposePolicy::new(["read_file"], true);
+    let policy = PurposePolicy::new(&[], &[], &["read_file"], true);
     let def = render_tool_definition(&SchemaTool("read_file", object_schema()), Some(&policy));
     let parameters = &def["function"]["parameters"];
     assert!(
@@ -793,7 +794,7 @@ fn the_definition_throat_leaves_read_class_tools_untouched() {
 #[test]
 fn registry_definitions_carry_the_policy_verdict() {
     let mut r = ToolRegistry::default();
-    r.set_purpose_policy(PurposePolicy::new(["read_file"], true));
+    r.set_purpose_policy(PurposePolicy::new(&[], &[], &["read_file"], true));
     r.register(SchemaTool("edit_file", object_schema()));
     r.register(SchemaTool("read_file", object_schema()));
 
@@ -832,20 +833,119 @@ fn hidden_tools_never_reach_definitions() {
 }
 
 /// protects: the deferred catalog agrees with the wire — a tool opened via
-/// activate_tool carries purpose in the definition it was served, so the
+/// tool_search carries purpose in the definition it was served, so the
 /// model is told to declare it before the call, not after. fails_when=the
 /// deferred definition and the mounted definition disagree.
 #[test]
 fn deferred_definitions_carry_purpose_too() {
     let mut r = ToolRegistry::default();
-    r.set_purpose_policy(PurposePolicy::new(["read_file"], true));
-    r.register(SchemaTool("add_tool", object_schema()));
+    r.set_purpose_policy(PurposePolicy::new(&[], &[], &["read_file"], true));
+    r.register(SchemaTool("tool_register", object_schema()));
 
     let def = r
-        .defer("add_tool")
+        .defer("tool_register")
         .expect("registered, so a definition comes back");
     assert!(
         def["function"]["parameters"]["properties"]["purpose"].is_object(),
         "the deferred catalog must carry the injected purpose: {def}"
+    );
+}
+
+/// protects: the call gate (tool-adjustment-design §3.2/§3.8) — a Deferred
+/// tool is callable only once opened, and the refusal carries the reopen
+/// narrative (the model must read "still available", not "capability gone").
+/// fails_when=an unopened call slips through or the narrative is missing.
+/// why_new=the gate is new. seam=registry -> call path.
+#[test]
+fn an_unopened_deferred_tool_refuses_the_call_with_the_reopen_narrative() {
+    let mut r = ToolRegistry::default();
+    r.register(SchemaTool("late", object_schema()));
+    let activation = crate::tool::ToolActivation::new();
+    r.set_activation(activation.clone());
+    r.defer("late");
+
+    let err = r
+        .gate_call("late")
+        .expect_err("an unopened deferred tool must refuse");
+    let msg = format!("{err:?}");
+    assert!(msg.contains("tool_search"), "naming the way back: {msg}");
+    assert!(
+        msg.contains("still available"),
+        "and the reassurance: {msg}"
+    );
+
+    activation.activate("late");
+    r.gate_call("late").expect("opened, so the call passes");
+    // A Direct tool and an unknown name pass the gate untouched (each has
+    // its own path downstream).
+    r.register(SchemaTool("plain", object_schema()));
+    r.gate_call("plain").expect("Direct passes");
+    r.gate_call("ghost").expect("not-found takes its own path");
+}
+
+/// protects: the rename migration narrative (tool-adjustment-design §3.8) —
+/// a call to a retired name fails naming its replacement, never a bare
+/// not-found. fails_when=the old call gets a mystery error. why_new=the
+/// rename batch is new. seam=registry gate.
+#[test]
+fn a_retired_name_fails_naming_its_replacement() {
+    let mut r = ToolRegistry::default();
+    r.set_renames(
+        [("old_name".to_string(), "new_name".to_string())]
+            .into_iter()
+            .collect(),
+    );
+    let err = r
+        .gate_call("old_name")
+        .expect_err("a retired name must refuse");
+    let msg = format!("{err:?}");
+    assert!(msg.contains("was renamed to `new_name`"), "{msg}");
+    assert!(msg.contains("tool_search"), "the way back is named: {msg}");
+}
+
+/// protects: the cache discipline (tool-adjustment-design §4.4) — the wire
+/// order is the Direct block first, then opened tools in OPEN order, and a
+/// drop never reorders the survivors. fails_when=the order re-sorts or a drop
+/// shuffles the tail. why_new=the discipline is new. seam=definitions -> wire.
+#[test]
+fn the_wire_order_is_direct_then_open_order_and_drops_do_not_shuffle() {
+    let mut r = ToolRegistry::default();
+    r.register(SchemaTool("zeta", object_schema()));
+    r.register(SchemaTool("alpha", object_schema()));
+    r.register(DeferredTool::new(Arc::new(SchemaTool(
+        "late_b",
+        object_schema(),
+    ))));
+    r.register(DeferredTool::new(Arc::new(SchemaTool(
+        "late_a",
+        object_schema(),
+    ))));
+    let activation = crate::tool::ToolActivation::new();
+    r.set_activation(activation.clone());
+
+    let names = |act: &crate::tool::ToolActivation| -> Vec<String> {
+        let ctx = crate::tool::ActivationContext {
+            session_id: crate::types::SessionId::new(0),
+            current_tools: act.snapshot(),
+            workspace: std::path::PathBuf::from("/tmp"),
+        };
+        r.definitions_filtered(&ctx)
+            .iter()
+            .map(|d| d["function"]["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    activation.activate("late_b");
+    activation.activate("late_a");
+    assert_eq!(
+        names(&activation),
+        vec!["alpha", "zeta", "late_b", "late_a"],
+        "Direct block first (name order), opened tail in open order"
+    );
+    activation.deactivate("late_b");
+    assert_eq!(
+        names(&activation),
+        vec!["alpha", "zeta", "late_a"],
+        "a drop must not reorder the survivors"
     );
 }

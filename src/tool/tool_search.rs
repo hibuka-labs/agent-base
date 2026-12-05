@@ -1,4 +1,4 @@
-//! `activate_tool`: the model opens a tool that was named in the roster but not
+//! `tool_search`: the model opens a tool that was named in the roster but not
 //! mounted.
 //!
 //! One call to open, and it stays open for the session (see [`ToolActivation`]).
@@ -22,7 +22,7 @@ use crate::types::{AgentError, AgentResult};
 use super::{Content, Tool, ToolActivation, ToolContext, ToolExposure};
 
 /// Opens one of the tools the roster names but does not mount.
-pub struct ActivateTool {
+pub struct ToolSearch {
     activation: ToolActivation,
     /// Tool name -> the definition the model will get once it is open.
     candidates: HashMap<String, (ToolExposure, Value)>,
@@ -35,7 +35,7 @@ pub struct ActivateTool {
     late: std::sync::OnceLock<Arc<std::sync::RwLock<HashMap<String, Value>>>>,
 }
 
-impl ActivateTool {
+impl ToolSearch {
     /// `candidates` is every tool this can open — the same list the roster is
     /// rendered from. Keeping one list is what stops the two from drifting.
     pub fn new(
@@ -92,9 +92,9 @@ impl ActivateTool {
 }
 
 #[async_trait]
-impl Tool for ActivateTool {
+impl Tool for ToolSearch {
     fn name(&self) -> &'static str {
-        "activate_tool"
+        "tool_search"
     }
 
     fn description(&self) -> &'static str {
@@ -102,10 +102,14 @@ impl Tool for ActivateTool {
          Some tools are named in the system message but their schemas are NOT loaded — until\n\
          they are, only the name is known, and calling one fails: there is no parameter\n\
          schema to call it with. This tool loads it.\n\
-         Pass the tool's name exactly as the roster spells it. The result is that tool's full\n\
-         description and argument schema, and from your next turn on it is callable exactly\n\
-         like any tool already in your list — and it stays mounted for the rest of the\n\
-         session, so open it once and use it as often as you need.\n\
+         Pass the tool's name exactly as the roster spells it, or pass several in `names`\n\
+         to open a whole group in one call (a family like the browser set arrives together,\n\
+         one round trip instead of N). The result is each tool's full description and\n\
+         argument schema, and from your next turn on they are callable exactly like any\n\
+         tool already in your list — until the next window rotation, when the face resets\n\
+         (a tool with an open handle keeps its slot until the handle closes; an idle tool\n\
+         drops back to the roster after a while). Reopening is cheap, so open what the work\n\
+         needs and use it as often as you need.\n\
          A name that is not mountable comes back with the ones that are. A name that is\n\
          already mounted comes back saying so. Do not open a capability on the chance it\n\
          comes in handy: every mounted tool is sent on every later request."
@@ -118,9 +122,14 @@ impl Tool for ActivateTool {
                 "name": {
                     "type": "string",
                     "description": "The tool name exactly as the roster spells it."
+                },
+                "names": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Several tool names to open in one call (a group like the browser set)."
                 }
             },
-            "required": ["name"],
+            "anyOf": [{ "required": ["name"] }, { "required": ["names"] }],
             "additionalProperties": false,
         })
     }
@@ -132,31 +141,65 @@ impl Tool for ActivateTool {
     }
 
     async fn call(&self, args: &Value, _ctx: &ToolContext) -> AgentResult<Vec<Content>> {
-        let name = args
+        let single = args
             .get("name")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| AgentError::ToolArgsInvalid {
+            .filter(|s| !s.is_empty());
+        let batch: Vec<&str> = args
+            .get("names")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if single.is_some() && !batch.is_empty() {
+            return Err(AgentError::ToolArgsInvalid {
                 name: self.name().to_string(),
-                raw: "missing field `name` — pass the tool name exactly as the roster spells it"
-                    .to_string(),
-            })?;
+                raw: "pass exactly one of `name` or `names`, not both".to_string(),
+            });
+        }
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(name) = single {
+            names.push(name);
+        }
+        for name in batch {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return Err(AgentError::ToolArgsInvalid {
+                name: self.name().to_string(),
+                raw: "missing field `name` (one tool) or `names` (a batch) — pass tool names exactly as the roster spells them".to_string(),
+            });
+        }
+        let sections: Vec<String> = names.iter().map(|name| self.resolve_one(name)).collect();
+        Ok(vec![Content::text(sections.join("\n\n"))])
+    }
+}
 
+impl ToolSearch {
+    /// One name's verdict and, when mountable, its definition — the exact
+    /// per-name narrative the single form always produced; the batch form is
+    /// these sections joined.
+    fn resolve_one(&self, name: &str) -> String {
         let Some((exposure, definition)) = self.lookup(name) else {
-            return Ok(vec![Content::text(format!(
+            return format!(
                 "No tool named `{name}` is mountable. Mountable names: {}.",
                 self.candidate_names().join(", ")
-            ))]);
+            );
         };
-
         match exposure {
-            ToolExposure::Hidden => Ok(vec![Content::text(format!(
-                "`{name}` is internal and is not mountable. It is not in the roster."
-            ))]),
-            ToolExposure::Direct => Ok(vec![Content::text(format!(
-                "`{name}` is already mounted — call it directly."
-            ))]),
+            ToolExposure::Hidden => {
+                format!("`{name}` is internal and is not mountable. It is not in the roster.")
+            }
+            ToolExposure::Direct => format!("`{name}` is already mounted — call it directly."),
             ToolExposure::Deferred => {
                 let first_open = self.activation.activate(name);
                 let status = if first_open {
@@ -164,10 +207,10 @@ impl Tool for ActivateTool {
                 } else {
                     "already mounted"
                 };
-                Ok(vec![Content::text(format!(
+                format!(
                     "`{name}` {status}. Call it from the next turn on, with these arguments:\n{}",
                     serde_json::to_string_pretty(&definition).unwrap_or_default()
-                ))])
+                )
             }
         }
     }
@@ -199,9 +242,9 @@ mod tests {
         }
     }
 
-    fn registry_free_tool() -> (ActivateTool, ToolActivation) {
+    fn registry_free_tool() -> (ToolSearch, ToolActivation) {
         let activation = ToolActivation::new();
-        let tool = ActivateTool::new(
+        let tool = ToolSearch::new(
             activation.clone(),
             vec![
                 (
@@ -225,12 +268,12 @@ mod tests {
                 ),
             ],
         );
-        // `ActivateTool::new` returns Arc; unwrap for the tests to own the value.
+        // `ToolSearch::new` returns Arc; unwrap for the tests to own the value.
         let tool = Arc::try_unwrap(tool).ok().expect("single owner in tests");
         (tool, activation)
     }
 
-    async fn call(tool: &ActivateTool, args: Value) -> String {
+    async fn call(tool: &ToolSearch, args: Value) -> String {
         let ctx = test_context();
         let out = tool.call(&args, &ctx).await.expect("call succeeds");
         out.iter()
@@ -359,5 +402,71 @@ mod tests {
             msg.contains("`name`"),
             "the error must name the field: {msg}"
         );
+    }
+
+    /// Value: protects=N round trips a group would otherwise cost — a batch
+    /// call opens every name in one turn and hands back every shape;
+    /// fails_when=only the first name mounts or a shape is dropped.
+    /// why_new=the batch form is new (D4). seam=roster -> request.
+    #[tokio::test]
+    async fn a_batch_of_names_opens_the_whole_group_in_one_call() {
+        let (tool, activation) = registry_free_tool();
+        let catalog: Arc<std::sync::RwLock<HashMap<String, Value>>> = Default::default();
+        catalog.write().unwrap().insert(
+            "close_agent".to_string(),
+            json!({"name": "close_agent", "description": "Close a sub-agent."}),
+        );
+        tool.set_deferred_defs(catalog);
+        let out = call(&tool, json!({"names": ["browser_navigate", "close_agent"]})).await;
+        assert!(
+            activation.is_active("browser_navigate"),
+            "first name mounts: {out}"
+        );
+        assert!(
+            activation.is_active("close_agent"),
+            "second name mounts: {out}"
+        );
+        assert!(
+            out.contains("\"url\""),
+            "first shape rides the answer: {out}"
+        );
+        assert!(out.contains("Close a sub-agent"), "second shape too: {out}");
+    }
+
+    /// Value: protects=the arg contract's union shape (same as
+    /// `path`/`paths`) — a call carrying both fields is ambiguous and must
+    /// fail loudly, never silently prefer one; an empty batch is not a
+    /// batch. fails_when=both fields are accepted or `[]` does nothing
+    /// quietly. why_new=the union is new.
+    #[tokio::test]
+    async fn name_and_names_are_exactly_one_of() {
+        let (tool, _activation) = registry_free_tool();
+        let err = tool
+            .call(
+                &json!({"name": "browser_navigate", "names": ["close_agent"]}),
+                &test_context(),
+            )
+            .await;
+        let msg = format!("{:?}", err.expect_err("both fields is an error"));
+        assert!(msg.contains("exactly one"), "{msg}");
+
+        let err = tool.call(&json!({"names": []}), &test_context()).await;
+        let msg = format!("{:?}", err.expect_err("an empty batch is not a batch"));
+        assert!(msg.contains("`names`"), "{msg}");
+    }
+
+    /// Value: protects=the schema-layer seal — the union rides `anyOf` and
+    /// stray keys are refused, matching the file tools' seals; the empty
+    /// object that used to pass `required: [name]`-less shapes cannot slip
+    /// through. fails_when=the seal is dropped. why_new=the union is new.
+    #[test]
+    fn the_schema_seals_the_name_union() {
+        let (tool, _activation) = registry_free_tool();
+        let schema = tool.schema();
+        assert_eq!(schema["additionalProperties"], json!(false));
+        let branches = schema["anyOf"].as_array().expect("sealed with anyOf");
+        assert_eq!(branches.len(), 2, "one branch per field: {schema}");
+        assert_eq!(branches[0], json!({"required": ["name"]}));
+        assert_eq!(branches[1], json!({"required": ["names"]}));
     }
 }

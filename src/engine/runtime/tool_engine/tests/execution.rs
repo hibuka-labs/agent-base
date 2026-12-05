@@ -55,7 +55,7 @@ async fn execute_tool_returns_not_found_for_unknown_tool() {
 }
 
 /// Registers `EchoTool` into the shared registry from inside `call` —
-/// mirrors phimint's `add_tool`, which mounts a new tool while executing.
+/// mirrors phimint's `tool_register`, which mounts a new tool while executing.
 /// With the registry read lock held across the call this write deadlocked.
 struct SelfRegisterTool {
     registry: Arc<RwLock<ToolRegistry>>,

@@ -36,10 +36,10 @@ impl Tool for EchoTool {
     }
 }
 
-struct AddTool;
+struct ToolRegister;
 
 #[async_trait]
-impl Tool for AddTool {
+impl Tool for ToolRegister {
     fn name(&self) -> &'static str {
         "add"
     }
@@ -302,7 +302,7 @@ async fn main() -> AgentResult<()> {
 
     let runtime = AgentBuilder::new(llm_client)
         .system_prompt(SYSTEM_PROMPT)
-        .register_tool(AddTool)
+        .register_tool(ToolRegister)
         .register_tool(EchoTool)
         .middleware(AntiHallucinationMiddleware::new(3))
         .middleware(SensitiveContentFilter::new(vec![

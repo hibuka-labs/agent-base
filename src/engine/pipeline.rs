@@ -143,7 +143,7 @@ impl ToolExecutionPipeline for DefaultPipeline {
                 }
             }
         };
-        let output = output?;
+        let mut output = output?;
 
         // 2.5 Withholding negotiation (闸2, C 域 §3.2): an output over the
         // threshold stays out of context until the caller accepts the cost —
@@ -184,6 +184,9 @@ impl ToolExecutionPipeline for DefaultPipeline {
         // 4. after_call hook
         if let Some(policy) = &self.tool_policy {
             policy.after_call(tool.name(), args, &output, ctx)?;
+            if let Some(hint) = policy.after_call_hint(tool.name(), args, &output, ctx) {
+                output.push(Content::text(hint));
+            }
         }
 
         Ok(output)

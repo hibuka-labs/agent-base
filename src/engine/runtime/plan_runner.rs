@@ -55,7 +55,7 @@ pub(crate) struct RuntimeCore {
     /// Which `Deferred` tools the model has opened this session. Seeded into
     /// every turn's [`crate::tool::ActivationContext`] so an opened tool is on
     /// the next request without asking again. Shared with the
-    /// [`crate::tool::ActivateTool`] that writes to it — same `Arc`, same set.
+    /// [`crate::tool::ToolSearch`] that writes to it — same `Arc`, same set.
     pub(crate) activation: crate::tool::ToolActivation,
 }
 

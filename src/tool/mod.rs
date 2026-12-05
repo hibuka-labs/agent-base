@@ -15,17 +15,17 @@ pub mod update_plan;
 
 pub(crate) mod schema_budget;
 
-mod activate_tool;
 mod activation;
 mod deferred;
 pub mod purpose;
-pub use purpose::PurposePolicy;
+mod tool_search;
+pub use purpose::{PurposePolicy, PurposeVerdict};
 pub mod withhold;
 pub use withhold::{ACCEPT_LARGE_OUTPUT_KEY, accepts_large_output, withheld_call_key};
 
-pub use activate_tool::ActivateTool;
 pub use activation::ToolActivation;
 pub use deferred::DeferredTool;
+pub use tool_search::ToolSearch;
 
 pub use auto_continue::AutoContinueTool;
 pub use update_plan::UpdatePlanTool;
@@ -319,7 +319,7 @@ pub trait Tool: Send + Sync {
     ///
     /// The default makes `Deferred` mean what it says: open only once the model
     /// has asked for this tool by name, via
-    /// [`crate::tool::ActivateTool`]. `ctx.current_tools` carries the names the
+    /// [`crate::tool::ToolSearch`]. `ctx.current_tools` carries the names the
     /// session has opened so far. Override only to auto-open on something else
     /// — a workspace shape, a config flag — and say so in the override.
     fn should_activate(&self, ctx: &ActivationContext) -> bool {
@@ -487,13 +487,65 @@ pub struct ToolRegistry {
     ///
     /// A tool can register long after the roster was rendered (a factory at
     /// build time, a plugin, a product's late mount). Its definition lands
-    /// here the moment it appears, so [`crate::tool::ActivateTool`] can serve
+    /// here the moment it appears, so [`crate::tool::ToolSearch`] can serve
     /// it on open without ever holding the registry lock inside a call.
     deferred_defs: Arc<std::sync::RwLock<HashMap<String, Value>>>,
     /// Purpose-injection verdict per tool (C-domain §3.1). `None` = the
     /// kernel injects nothing (a product that never classifies keeps its
     /// wire untouched).
     purpose_policy: Option<purpose::PurposePolicy>,
+    /// The session's mount ledger (tool-adjustment-design §3.2): with one,
+    /// [`Self::gate_call`] refuses a `Deferred` tool that is not open. Shared
+    /// across registry clones. `None` = no gate (child engines mount
+    /// everything they hold).
+    activation: Option<activation::ToolActivation>,
+    /// Old name -> current name (the rename batch's migration story): a call
+    /// to a retired name fails with the new one named, never a bare
+    /// not-found. Empty = no renames.
+    renames: HashMap<String, String>,
+}
+
+impl ToolRegistry {
+    /// Hand this registry the session's mount ledger; the call gate turns on.
+    pub fn set_activation(&mut self, activation: activation::ToolActivation) {
+        self.activation = Some(activation);
+    }
+
+    /// Feed the rename map (old -> current). A call to an old name gets the
+    /// migration narrative from [`Self::gate_call`].
+    pub fn set_renames(&mut self, renames: HashMap<String, String>) {
+        self.renames = renames;
+    }
+
+    /// The call gate (tool-adjustment-design §3.2/§3.8): a `Deferred` tool is
+    /// named in the roster and callable only once opened — a call before that
+    /// fails with the reopen narrative, never a mystery or a silent
+    /// execution. A call to a renamed-away name fails with the new name.
+    /// `Direct`/`Hidden` tools and gate-less registries pass.
+    pub fn gate_call(&self, name: &str) -> Result<(), crate::types::AgentError> {
+        if !self.tools.contains_key(name)
+            && let Some(new_name) = self.renames.get(name)
+        {
+            return Err(crate::types::AgentError::ToolBlocked(format!(
+                "`{name}` was renamed to `{new_name}` — call `{new_name}` instead \
+                 (load it with `tool_search` first if it is not on your list)."
+            )));
+        }
+        let Some(activation) = &self.activation else {
+            return Ok(());
+        };
+        let Some(tool) = self.tools.get(name) else {
+            return Ok(()); // not-found takes its own path
+        };
+        if tool.exposure() == ToolExposure::Deferred && !activation.is_active(name) {
+            return Err(crate::types::AgentError::ToolBlocked(format!(
+                "`{name}` is named in the roster but not mounted — open it first with \
+                 `tool_search`. It is still available: the face resets at a window \
+                 rotation and idle tools drop back to the roster, and reopening is cheap."
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl ToolRegistry {
@@ -543,7 +595,7 @@ impl ToolRegistry {
 
     /// Mark `name` to mount as deferred whenever it appears, and wrap it now if
     /// it is already registered. Returns the rendered definition — what
-    /// [`crate::tool::ActivateTool`] hands back on open — or `None` when the
+    /// [`crate::tool::ToolSearch`] hands back on open — or `None` when the
     /// tool is not registered **yet**. The mark still holds, so a later
     /// registration is deferred too.
     pub fn defer(&mut self, name: &str) -> Option<Value> {
@@ -563,7 +615,7 @@ impl ToolRegistry {
 
     /// The shared deferred-definition catalog: name -> rendered definition,
     /// filled whenever a deferred-marked tool is (or becomes) registered.
-    /// Hand it to [`crate::tool::ActivateTool`] so late registrations stay
+    /// Hand it to [`crate::tool::ToolSearch`] so late registrations stay
     /// openable — see the field docs for why it is shared and not a copy.
     pub fn deferred_defs(&self) -> Arc<std::sync::RwLock<HashMap<String, Value>>> {
         Arc::clone(&self.deferred_defs)
@@ -613,19 +665,37 @@ impl ToolRegistry {
             if t.exposure() == ToolExposure::Deferred {
                 let mut ctx_with_tools = ctx.clone();
                 ctx_with_tools.current_tools = activated_names.clone();
-                if t.should_activate(&ctx_with_tools) {
+                if t.should_activate(&ctx_with_tools)
+                    && !activated_names.contains(&t.name().to_string())
+                {
                     activated_names.push(t.name().to_string());
                 }
             }
         }
 
-        tools
+        // Cache discipline (tool-adjustment-design §4.4): fixed order — the
+        // Direct block first (name order, a stable roster block), then the
+        // opened Deferred tools in OPEN order (the activation ledger preserves
+        // it), so a drop never reorders the survivors and the request prefix
+        // stays stable turn over turn.
+        let by_name: std::collections::HashMap<&str, &ToolRef> =
+            tools.iter().map(|t| (t.name(), *t)).collect();
+        let mut ordered: Vec<&ToolRef> = Vec::with_capacity(tools.len());
+        for t in &tools {
+            if t.exposure() == ToolExposure::Direct {
+                ordered.push(t);
+            }
+        }
+        for name in &activated_names {
+            if let Some(t) = by_name.get(name.as_str())
+                && t.exposure() == ToolExposure::Deferred
+            {
+                ordered.push(t);
+            }
+        }
+
+        ordered
             .into_iter()
-            .filter(|t| match t.exposure() {
-                ToolExposure::Direct => true,
-                ToolExposure::Deferred => activated_names.contains(&t.name().to_string()),
-                ToolExposure::Hidden => false,
-            })
             .map(|t| render_tool_definition(t.as_ref(), self.purpose_policy.as_ref()))
             .collect()
     }

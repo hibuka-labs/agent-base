@@ -1,15 +1,20 @@
 //! Purpose declaration injection (C-domain §3.1): the single throat where a
-//! tool definition gains a required `purpose` parameter.
+//! tool definition gains a `purpose` parameter.
 //!
 //! The kernel holds the mechanism, the product holds the classification: a
-//! [`PurposePolicy`] says which tool names must declare purpose. phimint
-//! builds it from its classification table (display_class), so this module
-//! never learns which tools are writes.
+//! [`PurposePolicy`] carries the product's three verdict columns —
+//! [`PurposeVerdict::Required`] (declare and demand), [`PurposeVerdict::Optional`]
+//! (declare, don't demand), [`PurposeVerdict::Exempt`] (declare nothing).
+//! phimint builds it from its classification table (display_class), so this
+//! module never learns which tools are writes.
 //!
-//! Injection body is deliberately bare — `{"type": "string"}`, no
-//! description — and deliberately no `maxLength`: schema-keyword dialect
-//! differences are a known wire hazard (unknown keyword => whole request
-//! 400). Length discipline is prompt guidance + audit-side truncation.
+//! Injection body is one property — `{"type": "string", "description": …}` —
+//! and deliberately no `maxLength`: schema-keyword dialect differences are a
+//! known wire hazard (unknown keyword => whole request 400). Length discipline
+//! is prompt guidance + audit-side truncation. The one-line description is a
+//! product decision (2026-12-04, B-3 案一): "required + zero explanation =
+//! the model guesses"; its cost is bounded because only the classified tiers
+//! see it.
 
 use std::collections::HashSet;
 
@@ -19,7 +24,21 @@ use serde_json::Value;
 /// `purpose` (D2: generic word, avoids the intent-router name clash).
 pub const PURPOSE_FIELD: &str = "purpose";
 
-/// Which tool names must declare [`PURPOSE_FIELD`].
+/// The verdict for one tool's `purpose` declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PurposeVerdict {
+    /// Inject `purpose` and name it in `required` — heavy calls whose intent
+    /// is invisible before they run (shell, delegation, executable code, kill).
+    Required,
+    /// Inject `purpose` as an optional property — a voluntary intent channel
+    /// for calls whose intent is already visible (the diff, the cell code,
+    /// the consent dialog). A call that skips it is recorded `unstated`.
+    Optional,
+    /// Inject nothing — reads and trivial queries.
+    Exempt,
+}
+
+/// Which tool names declare [`PURPOSE_FIELD`] and how (three columns).
 ///
 /// Classification lives in the product's table; this is only the verdict
 /// carrier. `default_required` is the fail-safe (a new tool is a write until
@@ -27,59 +46,96 @@ pub const PURPOSE_FIELD: &str = "purpose";
 /// off entirely and see no injection at all.
 #[derive(Clone, Debug, Default)]
 pub struct PurposePolicy {
-    /// Tool names explicitly exempt (read-class / trivial queries).
+    /// Tool names that must declare purpose (the required slot is filled).
+    pub required: HashSet<String>,
+    /// Tool names that declare purpose voluntarily (property, no demand).
     pub optional: HashSet<String>,
-    /// Verdict for names not listed either way.
+    /// Tool names exempt from injection (reads / trivial queries).
+    pub exempt: HashSet<String>,
+    /// Verdict for names not listed in any column.
     pub default_required: bool,
 }
 
 impl PurposePolicy {
-    /// Build from the table's two columns: names downgraded to `optional`
-    /// (reads), and the fail-safe verdict for unlisted tools.
+    /// Build from the product's table columns; unlisted names fail safe to
+    /// `Required` when `default_required` is set (a new tool is a write
+    /// until explicitly downgraded in the table).
     pub fn new(
-        optional: impl IntoIterator<Item = impl Into<String>>,
+        required: &[&str],
+        optional: &[&str],
+        exempt: &[&str],
         default_required: bool,
     ) -> Self {
         Self {
-            optional: optional.into_iter().map(Into::into).collect(),
+            required: required.iter().map(|s| (*s).to_string()).collect(),
+            optional: optional.iter().map(|s| (*s).to_string()).collect(),
+            exempt: exempt.iter().map(|s| (*s).to_string()).collect(),
             default_required,
         }
     }
 
-    /// Does a call to `tool` need to declare purpose?
-    pub fn requires_purpose(&self, tool: &str) -> bool {
-        if self.optional.contains(tool) {
-            return false;
+    /// The verdict for one tool name. Precedence: explicit columns first
+    /// (required > optional > exempt), then the fail-safe default.
+    pub fn verdict(&self, tool: &str) -> PurposeVerdict {
+        if self.required.contains(tool) {
+            PurposeVerdict::Required
+        } else if self.optional.contains(tool) {
+            PurposeVerdict::Optional
+        } else if self.exempt.contains(tool) {
+            PurposeVerdict::Exempt
+        } else if self.default_required {
+            PurposeVerdict::Required
+        } else {
+            PurposeVerdict::Exempt
         }
-        self.default_required
     }
 
-    /// Inject the required `purpose` property into one tool's parameter
-    /// schema, honoring the exemptions:
+    /// Does a call to `tool` have to declare purpose?
+    pub fn requires_purpose(&self, tool: &str) -> bool {
+        self.verdict(tool) == PurposeVerdict::Required
+    }
+
+    /// Does a call to `tool` see a `purpose` parameter at all?
+    pub fn declares_purpose(&self, tool: &str) -> bool {
+        self.verdict(tool) != PurposeVerdict::Exempt
+    }
+
+    /// Inject the `purpose` property into one tool's parameter schema,
+    /// honoring the verdict:
     ///
     /// 1. non-object-shaped schemas are left alone (there is no `properties`
     ///    to extend);
     /// 2. a tool that already declares `purpose` keeps its own description —
-    ///    only the `required` slot is filled;
-    /// 3. names the policy exempts never see injection.
+    ///    only the `required` slot is filled (and only on the Required verdict);
+    /// 3. Exempt names never see injection.
     pub fn inject(&self, tool: &str, schema: &mut Value) {
-        if !self.requires_purpose(tool) {
-            return;
+        match self.verdict(tool) {
+            PurposeVerdict::Required => {
+                inject_purpose_property(schema, true);
+            }
+            PurposeVerdict::Optional => {
+                inject_purpose_property(schema, false);
+            }
+            PurposeVerdict::Exempt => {}
         }
-        inject_purpose_property(schema);
     }
 }
 
-/// The injected body: name says what it is; a description here would be
-/// repeated on every write tool on every request.
+/// The injected body: name says what it is; the one-line description says
+/// what to write (product decision 2026-12-04, B-3 — "required + zero
+/// explanation = the model guesses").
 pub fn purpose_schema_property() -> Value {
-    serde_json::json!({ "type": "string" })
+    serde_json::json!({
+        "type": "string",
+        "description": "Why this call happens, one line (3-10 words)."
+    })
 }
 
 /// The schema-level injection itself (no classification): ensure
-/// `properties.purpose` exists and `required` names it. Returns whether the
-/// schema was object-shaped and therefore touched.
-fn inject_purpose_property(schema: &mut Value) -> bool {
+/// `properties.purpose` exists, and — only when `demand` — that `required`
+/// names it. Returns whether the schema was object-shaped and therefore
+/// touched.
+fn inject_purpose_property(schema: &mut Value, demand: bool) -> bool {
     let Some(object) = schema.as_object_mut() else {
         return false;
     };
@@ -98,22 +154,24 @@ fn inject_purpose_property(schema: &mut Value) -> bool {
         return false;
     };
     // Exemption: a tool that carries its own `purpose` keeps it — the
-    // injection only guarantees the required slot.
+    // injection only guarantees the slot(s) the verdict demands.
     properties
         .entry(PURPOSE_FIELD)
         .or_insert_with(purpose_schema_property);
 
-    match object.get_mut("required") {
-        Some(Value::Array(required)) => {
-            if !required.iter().any(|v| v.as_str() == Some(PURPOSE_FIELD)) {
-                required.push(Value::String(PURPOSE_FIELD.to_string()));
+    if demand {
+        match object.get_mut("required") {
+            Some(Value::Array(required)) => {
+                if !required.iter().any(|v| v.as_str() == Some(PURPOSE_FIELD)) {
+                    required.push(Value::String(PURPOSE_FIELD.to_string()));
+                }
             }
-        }
-        _ => {
-            object.insert(
-                "required".to_string(),
-                Value::Array(vec![Value::String(PURPOSE_FIELD.to_string())]),
-            );
+            _ => {
+                object.insert(
+                    "required".to_string(),
+                    Value::Array(vec![Value::String(PURPOSE_FIELD.to_string())]),
+                );
+            }
         }
     }
     true
@@ -131,25 +189,30 @@ mod tests {
         })
     }
 
-    /// protects: a write-class call must declare purpose — the property body
-    /// is the minimal `{"type":"string"}` and the name rides `required`, or
-    /// the provider never forces the model to fill it. fails_when: the
-    /// injected schema lacks the property or the required slot. why_new=the
-    /// mechanism is new (C-domain §3.1). seam=definition -> provider request;
-    /// no_claim=that models actually write good purposes.
-    #[test]
-    fn write_class_schema_gains_a_required_purpose() {
-        let policy = PurposePolicy {
+    fn required_policy() -> PurposePolicy {
+        PurposePolicy {
             default_required: true,
             ..Default::default()
-        };
+        }
+    }
+
+    /// protects: a required-class call must declare purpose — the property
+    /// body is the typed marker and the name rides `required`, or the
+    /// provider never forces the model to fill it. fails_when: the injected
+    /// schema lacks the property or the required slot. why_new=the verdict
+    /// tiers are new (C-domain §3.1, three columns since 2026-12-04).
+    /// seam=definition -> provider request; no_claim=that models actually
+    /// write good purposes.
+    #[test]
+    fn required_class_schema_gains_a_required_purpose() {
+        let policy = required_policy();
         let mut schema = object_schema();
         policy.inject("edit_file", &mut schema);
 
         assert_eq!(
             schema["properties"]["purpose"],
-            serde_json::json!({ "type": "string" }),
-            "injected body must be the bare type marker"
+            purpose_schema_property(),
+            "injected body must be the typed marker with its one-line guide"
         );
         assert_eq!(
             schema["required"],
@@ -163,10 +226,7 @@ mod tests {
     /// array-shaped schema sprouts a purpose property.
     #[test]
     fn non_object_schemas_are_left_alone() {
-        let policy = PurposePolicy {
-            default_required: true,
-            ..Default::default()
-        };
+        let policy = required_policy();
         let mut schema = serde_json::json!({ "type": "array", "items": { "type": "string" } });
         let before = schema.clone();
         policy.inject("weird_tool", &mut schema);
@@ -178,10 +238,7 @@ mod tests {
     /// fails_when: the tool's own purpose property is overwritten.
     #[test]
     fn a_tools_own_purpose_is_never_overwritten() {
-        let policy = PurposePolicy {
-            default_required: true,
-            ..Default::default()
-        };
+        let policy = required_policy();
         let mut schema = serde_json::json!({
             "type": "object",
             "properties": { "purpose": { "type": "string", "description": "why this call" } },
@@ -201,15 +258,56 @@ mod tests {
         );
     }
 
-    /// protects: the classification filter — read-class tools (the table's
-    /// optional column) get zero injection, and with `default_required` off
-    /// unlisted tools get zero injection too. fails_when: a read tool's
-    /// schema grows a purpose parameter. no_claim=which names are reads
-    /// (the product table owns that).
+    /// protects: the optional tier is a declaration without a demand — the
+    /// property arrives (the voluntary intent channel) but `required` never
+    /// names it, so a call that skips purpose is schema-legal. fails_when:
+    /// the optional tier fills the required slot (it is the required tier)
+    /// or drops the property (it is the exempt tier).
     #[test]
-    fn read_class_tools_get_no_injection() {
-        let policy = PurposePolicy::new(["read_file", "search_content"], true);
-        for tool in ["read_file", "search_content"] {
+    fn optional_class_declares_without_demanding() {
+        let policy = PurposePolicy::new(&[], &["write_file"], &[], true);
+        let mut schema = object_schema();
+        policy.inject("write_file", &mut schema);
+
+        assert_eq!(
+            schema["properties"]["purpose"],
+            purpose_schema_property(),
+            "the optional tier must still carry the property"
+        );
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["path"]),
+            "the optional tier must not fill the required slot"
+        );
+        assert!(policy.declares_purpose("write_file"));
+        assert!(!policy.requires_purpose("write_file"));
+    }
+
+    /// protects: verdict precedence is pinned — a name landing in several
+    /// columns resolves required > optional > exempt, never by list order.
+    /// fails_when: a reclassified tool's verdict depends on hash-set luck.
+    #[test]
+    fn verdict_precedence_is_pinned() {
+        let policy = PurposePolicy::new(
+            &["ambiguous"],
+            &["ambiguous", "soft"],
+            &["ambiguous", "soft", "quiet"],
+            true,
+        );
+        assert_eq!(policy.verdict("ambiguous"), PurposeVerdict::Required);
+        assert_eq!(policy.verdict("soft"), PurposeVerdict::Optional);
+        assert_eq!(policy.verdict("quiet"), PurposeVerdict::Exempt);
+    }
+
+    /// protects: the classification filter — exempt tools (the table's read
+    /// column) get zero injection, and with `default_required` off unlisted
+    /// tools get zero injection too. fails_when: a read tool's schema grows
+    /// a purpose parameter. no_claim=which names are reads (the product
+    /// table owns that).
+    #[test]
+    fn exempt_class_tools_get_no_injection() {
+        let policy = PurposePolicy::new(&[], &[], &["read_file", "search"], true);
+        for tool in ["read_file", "search"] {
             let mut schema = object_schema();
             let before = schema.clone();
             policy.inject(tool, &mut schema);
@@ -230,21 +328,15 @@ mod tests {
     }
 
     /// protects: an untyped (empty) parameter schema is object-shaped —
-    /// tool arguments always arrive as an object, so a no-arg write tool
+    /// tool arguments always arrive as an object, so a no-arg required tool
     /// still declares purpose. fails_when: `close_agent`-shaped tools lose
     /// their purpose requirement.
     #[test]
     fn an_empty_schema_still_gains_purpose() {
-        let policy = PurposePolicy {
-            default_required: true,
-            ..Default::default()
-        };
+        let policy = required_policy();
         let mut schema = serde_json::json!({});
         policy.inject("close_agent", &mut schema);
-        assert_eq!(
-            schema["properties"]["purpose"],
-            serde_json::json!({ "type": "string" })
-        );
+        assert_eq!(schema["properties"]["purpose"], purpose_schema_property());
         assert_eq!(schema["required"], serde_json::json!(["purpose"]));
     }
 }
@@ -303,9 +395,10 @@ mod wire_red_line {
     }
 
     /// protects: the injected definitions carry only provider-safe schema
-    /// keywords — the bare `{"type":"string"}` body and a `required` entry,
-    /// never `maxLength` or other dialect-specific words. fails_when=the
-    /// injection grows a keyword a strict provider might reject.
+    /// keywords — the typed body with its one-line `description` and a
+    /// `required` entry, never `maxLength` or other dialect-specific words.
+    /// fails_when=the injection grows a keyword a strict provider might
+    /// reject.
     #[test]
     fn injected_schemas_pass_strict_provider_validation() {
         let battery = [
