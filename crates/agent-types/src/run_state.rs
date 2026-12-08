@@ -99,6 +99,11 @@ pub struct RunState {
     /// whole, LLM re-asked from the same state).
     #[serde(default)]
     pub silent_retries: u32,
+    /// Session-lifetime count of tool results withheld for size (闸2): an
+    /// over-threshold output replaced by a receipt the model had not yet
+    /// accepted.
+    #[serde(default)]
+    pub withheld_count: u32,
 
     /// The latest tool batch parked on a human step (a design-canvas screen
     /// awaiting a pick) and no tool ran after it. Overwritten per batch by
@@ -185,6 +190,13 @@ impl RunState {
         self.silent_retries += 1;
         self.silent_retries
     }
+
+    /// `n` tool results were withheld for size — the 闸2 receipt landed in
+    /// context instead of the output. Session-lifetime (not reset per run).
+    pub fn record_withheld(&mut self, n: u32) -> u32 {
+        self.withheld_count += n;
+        self.withheld_count
+    }
 }
 
 #[cfg(test)]
@@ -245,13 +257,19 @@ mod tests {
             thinking_disabled_for_rest_of_run: true,
             original_thinking_enabled: true,
             truncation_strikes: 4,
+            integrity_failures: 2,
+            silent_retries: 1,
             awaiting_human: true,
+            withheld_count: 7,
         };
 
         rs.reset_for_new_run();
 
         // Session-lifetime state survives the run boundary.
         assert_eq!(rs.total_actions, 9);
+        assert_eq!(rs.integrity_failures, 2);
+        assert_eq!(rs.silent_retries, 1);
+        assert_eq!(rs.withheld_count, 7);
         assert_eq!(rs.turn_actions, 0);
         assert!(!rs.run_has_actions);
         assert!(rs.run_actions.is_empty());
@@ -434,6 +452,22 @@ mod tests {
     }
 
     #[test]
+    fn run_state_record_withheld_is_session_lifetime() {
+        let mut rs = RunState::default();
+        rs.record_withheld(2);
+        rs.record_withheld(1);
+
+        assert_eq!(rs.withheld_count, 3);
+
+        rs.reset_for_new_run();
+
+        assert_eq!(
+            rs.withheld_count, 3,
+            "withholding is session-lifetime, not per-run"
+        );
+    }
+
+    #[test]
     fn pre_t7_wire_keys_are_read_through_aliases() {
         // A P2-era `run_state` payload: the counting fields still spelled
         // "tool calls". The aliases keep that corpus readable verbatim.
@@ -492,7 +526,10 @@ mod proptest_tests {
                 thinking_disabled_for_rest_of_run: true,
                 original_thinking_enabled: true,
                 truncation_strikes: 5,
+                integrity_failures: 0,
+                silent_retries: 0,
                 awaiting_human: true,
+                withheld_count: 0,
             };
             rs.reset_for_new_run();
             // Session-lifetime count survives; run-level state is zeroed.

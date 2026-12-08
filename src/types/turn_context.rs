@@ -61,4 +61,7 @@ pub struct TurnContext {
     pub silent_retries: u32,
     /// Session-lifetime count of structurally corrupt tool-call batches seen.
     pub integrity_failures: u32,
+    /// Session-lifetime count of tool results withheld for size (闸2 receipts
+    /// that replaced an over-threshold output).
+    pub withheld_count: u32,
 }

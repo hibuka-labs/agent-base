@@ -248,6 +248,10 @@ impl WithholdConfig {
     }
 }
 
+/// Leading marker of a withheld result's receipt — how the model is told to
+/// recognize it, and how a consumer recognizes one in the message stream.
+pub const WITHHELD_RECEIPT_MARKER: &str = "[Output Withheld]";
+
 /// The receipt that replaces a withheld result (C 域 §3.2): its size, its
 /// token cost (priced by the engine's single estimator), and the two ways
 /// out. Cheap — the payload never enters it.
@@ -255,7 +259,7 @@ pub fn withheld_receipt(output_text: &str, threshold_chars: usize) -> String {
     let chars = output_text.chars().count();
     let tokens = crate::ContextWindowManager::estimate_tokens(output_text);
     format!(
-        "[Output Withheld]: this result is {chars} chars (~{tokens} tokens) — over the \
+        "{WITHHELD_RECEIPT_MARKER}: this result is {chars} chars (~{tokens} tokens) — over the \
          withhold threshold ({threshold_chars} chars), so it was not added to context. \
          Nothing was spent except this message.\n\
          To accept the cost, repeat this exact call (the `purpose` wording may change), \

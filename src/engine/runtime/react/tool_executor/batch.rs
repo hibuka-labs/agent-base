@@ -131,6 +131,24 @@ impl<'c> ToolCallExecutor<'c> {
         // handed back ride with the words (§4.2): they are output the model
         // looks at, not metadata to summarise away.
         if let Some(ref outcome) = outcome {
+            // A withheld result carries the 闸2 receipt, not the output — count
+            // it so withholding is visible in the session metrics (it is not a
+            // failure, so the tool-failure tally never sees it).
+            let withheld = outcome
+                .results
+                .iter()
+                .filter(|r| {
+                    content_text(&r.output)
+                        .starts_with(crate::tool::withhold::WITHHELD_RECEIPT_MARKER)
+                })
+                .count() as u32;
+            if withheld > 0 {
+                self.core
+                    .with_session_mut(session_id, |session| {
+                        session.run_state.record_withheld(withheld);
+                    })
+                    .await?;
+            }
             for result in &outcome.results {
                 let msg = ChatMessage::tool_with_images(
                     &result.id,

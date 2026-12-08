@@ -109,7 +109,29 @@ impl ToolExecutionPipeline for DefaultPipeline {
             .unwrap_or(self.default_tool_timeout_ms);
         let budget = (timeout_ms > 0).then(|| Duration::from_millis(timeout_ms));
         let started = std::time::Instant::now();
-        let call = tool.call(args, ctx);
+
+        // 1.5 闸1↔闸2 budget alignment (C 域 §3.2): hand the tool a
+        // self-truncation budget no larger than the 闸2 negotiate threshold.
+        // A tool that honors `ToolContext::max_output_chars` would otherwise
+        // cut to the (larger) 闸3 cap and land its result in the negotiate
+        // zone — where the engine replaces it with a char-only receipt the
+        // caller often cannot act on in one step (the mid-size-output churn,
+        // e.g. `read_file`, whose knob is lines, not chars). Clamped to the
+        // threshold, the tool cuts BELOW the zone and returns its own
+        // continuation hint instead. Withholding stays armed for any output
+        // that still exceeds the threshold (a tool that ignores the budget,
+        // or an output with an irreducible floor).
+        let tool_ctx: std::borrow::Cow<'_, ToolContext> =
+            match (self.withhold.as_ref(), ctx.max_output_chars) {
+                (Some(withhold), Some(cap)) if cap > withhold.threshold_chars => {
+                    let mut clamped = ctx.clone();
+                    clamped.max_output_chars = Some(withhold.threshold_chars);
+                    std::borrow::Cow::Owned(clamped)
+                }
+                _ => std::borrow::Cow::Borrowed(ctx),
+            };
+
+        let call = tool.call(args, &tool_ctx);
         tokio::pin!(call);
         let output = loop {
             let paused = ctx.exec_clock.paused_total();
@@ -152,12 +174,20 @@ impl ToolExecutionPipeline for DefaultPipeline {
         // Released output falls through to the hard cap below unchanged.
         if let Some(withhold) = &self.withhold {
             let text = content_text(&output);
-            if text.chars().count() > withhold.threshold_chars {
+            let chars = text.chars().count();
+            if chars > withhold.threshold_chars {
                 let key = crate::tool::withhold::withheld_call_key(tool.name(), args);
                 let accepted = crate::tool::withhold::accepts_large_output(args)
                     || withhold.ledger.accepts(&ctx.session_id, key);
                 if !accepted {
                     withhold.ledger.remember(&ctx.session_id, key);
+                    tracing::warn!(
+                        tool = tool.name(),
+                        chars = chars,
+                        threshold_chars = withhold.threshold_chars,
+                        "tool output withheld — receipt returned; the model must shrink the \
+                         request or accept the cost"
+                    );
                     return Ok(vec![Content::text(
                         crate::tool::withhold::withheld_receipt(&text, withhold.threshold_chars),
                     )]);
@@ -777,9 +807,68 @@ mod withhold_tests {
         }
     }
 
+    /// Reports the self-truncation budget it was handed — a stand-in for a
+    /// tool that honors `ToolContext::max_output_chars` (`read_file`).
+    struct BudgetEcho;
+    #[async_trait]
+    impl Tool for BudgetEcho {
+        fn name(&self) -> &'static str {
+            "budget_echo"
+        }
+        fn description(&self) -> &'static str {
+            "budget_echo"
+        }
+        fn schema(&self) -> Value {
+            json!({})
+        }
+        async fn call(&self, _args: &Value, ctx: &ToolContext) -> AgentResult<Vec<Content>> {
+            Ok(vec![Content::text(
+                ctx.max_output_chars
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "none".into()),
+            )])
+        }
+    }
+
     fn pipeline_with(threshold: usize, max_chars: Option<usize>) -> DefaultPipeline {
         DefaultPipeline::new(None, None, max_chars)
             .with_withhold(Some(Arc::new(WithholdConfig::new(threshold))))
+    }
+
+    /// protects: 闸1↔闸2 budget alignment — with withholding on, the tool is
+    /// handed the withhold threshold, not the larger 闸3 cap, so it cuts below
+    /// the negotiate zone and returns its own continuation hint instead of a
+    /// withheld receipt. fails_when: a mid-size-bounded tool still receives the
+    /// full cap and lands its result in the negotiate zone.
+    #[tokio::test]
+    async fn withholding_clamps_the_tool_budget_to_the_threshold() {
+        let pipeline = pipeline_with(8_000, Some(16_000));
+        let mut ctx = ctx();
+        ctx.max_output_chars = Some(16_000);
+        let out = content_text(
+            &pipeline
+                .execute(&BudgetEcho, &json!({}), &ctx)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(out, "8000", "the tool budget is clamped to the threshold");
+    }
+
+    /// protects: the clamp is inert without withholding — no 闸2, so the tool
+    /// keeps the engine's full cap unchanged. fails_when: disabling withholding
+    /// still narrows the tool's budget.
+    #[tokio::test]
+    async fn without_withholding_the_tool_budget_is_unchanged() {
+        let pipeline = DefaultPipeline::new(None, None, Some(16_000));
+        let mut ctx = ctx();
+        ctx.max_output_chars = Some(16_000);
+        let out = content_text(
+            &pipeline
+                .execute(&BudgetEcho, &json!({}), &ctx)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(out, "16000", "no withholding means no clamp");
     }
 
     #[tokio::test]
