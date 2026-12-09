@@ -42,6 +42,15 @@ pub(crate) struct RuntimeCore {
     /// pending notices into the event stream at run end; the sender side is
     /// cloned out to guards via `ReactLoopGuard::set_notice`.
     pub(crate) notice_rx: Mutex<mpsc::UnboundedReceiver<crate::types::Notice>>,
+    /// Publish side of the engine notice channel, kept on the core so
+    /// engine-level mechanisms it mounts (churn detection) can surface a line
+    /// without threading a handle through every call site. The guard gets its
+    /// own clone at construction.
+    pub(crate) notice: crate::engine::runtime::NoticeHandle,
+    /// Per-session churn windows (空转 v1): fed from tool batches, cleared at
+    /// run entry, counted into `RunState::churn_count` — deliberately outside
+    /// `RunState` so the window never rides a checkpoint.
+    pub(crate) churn: crate::tool::churn::ChurnDetector,
     /// The mounted action backend (T10c): text turns route to it, envelope
     /// turns keep the built-in tool-call backend. One per runtime — build one
     /// runtime per session when the backend holds a resident engine.
@@ -78,15 +87,17 @@ impl RuntimeCore {
         activation: crate::tool::ToolActivation,
     ) -> Self {
         // Engine notice channel (Batch E): guards get the sender via
-        // set_notice; drain_notices forwards pending notices at run end.
+        // set_notice; drain_notices forwards pending notices at run end. The
+        // core keeps its own clone for the mechanisms it mounts (churn).
         let (notice_tx, notice_rx) = mpsc::unbounded_channel::<crate::types::Notice>();
+        let notice = crate::engine::runtime::NoticeHandle::new(notice_tx);
         // The engine's live provider handle (same wiring moment as the notice
         // handle): a guard with LLM calls of its own (the completion judge)
         // resolves its client through this, so a `/model` swap reaches it
         // instead of leaving it judging on its build-time provider.
         let provider_source = llm_engine.provider_handle();
         if let Some(guard) = &guard {
-            guard.set_notice(crate::engine::runtime::NoticeHandle::new(notice_tx));
+            guard.set_notice(notice.clone());
             guard.set_provider_source(provider_source);
         }
         Self {
@@ -104,6 +115,8 @@ impl RuntimeCore {
             guard: guard.unwrap_or_else(|| Arc::new(NoopGuard)),
             context_compactor,
             notice_rx: Mutex::new(notice_rx),
+            notice,
+            churn: crate::tool::churn::ChurnDetector::new(),
             action_backend: action_backend.map(tokio::sync::Mutex::new),
             interact,
             interact_timeout,

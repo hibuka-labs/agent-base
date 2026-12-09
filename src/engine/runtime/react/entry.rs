@@ -96,6 +96,9 @@ impl RuntimeCore {
         // Notice pump (Batch E): drop leftovers from before this run so they
         // can never be stamped with this run's session id.
         self.discard_pending_notices();
+        // Churn windows (空转 v1): a fresh run starts a fresh window — the
+        // count lives in RunState and survives the boundary.
+        self.churn.reset_window(&session_id);
 
         let span = tracing::info_span!("agent_run", session_id = session_id.id);
         let _enter = span.enter();
@@ -302,6 +305,9 @@ impl RuntimeCore {
         // Notice pump (Batch E): drop leftovers from before this run so they
         // can never be stamped with this run's session id.
         self.discard_pending_notices();
+        // Churn windows (空转 v1): a fresh run starts a fresh window — the
+        // count lives in RunState and survives the boundary.
+        self.churn.reset_window(&session_id);
 
         let span = tracing::Span::current();
         let _guard = span.enter();
@@ -539,6 +545,10 @@ impl RuntimeCore {
         self.discard_pending_notices();
 
         let session_id = checkpoint.session_id.clone();
+        // Churn windows (空转 v1): a fresh run starts a fresh window — the
+        // count lives in RunState (restored from the checkpoint) and survives
+        // the boundary.
+        self.churn.reset_window(&session_id);
         let user_input = checkpoint.user_input.clone();
         let turn_count = checkpoint.turn_count;
 
@@ -704,6 +714,9 @@ impl RuntimeCore {
         // Notice pump (Batch E): drop leftovers from before this run so they
         // can never be stamped with this run's session id.
         self.discard_pending_notices();
+        // Churn windows (空转 v1): a fresh run starts a fresh window — the
+        // count lives in RunState and survives the boundary.
+        self.churn.reset_window(&session_id);
 
         let span = tracing::info_span!("agent_managed_run", session_id = session_id.id);
         let _enter = span.enter();

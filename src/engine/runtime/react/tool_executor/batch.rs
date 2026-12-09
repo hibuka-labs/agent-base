@@ -149,6 +149,46 @@ impl<'c> ToolCallExecutor<'c> {
                     })
                     .await?;
             }
+            // Churn detection (空转 v1): feed each executed call's identity
+            // and result class; an episode warns in the log and rides the
+            // notice pump to the user. A call parked on a human step carried
+            // a question, not a result — never fed. `pre_resolved` calls are
+            // not executed and `replay_batch` replays history; both stay
+            // outside the window by construction.
+            let mut churn_episodes: u32 = 0;
+            for (id, name, args_str) in &exec_calls {
+                let outcome_class = if outcome.failures.iter().any(|f| f.id == *id) {
+                    Some(crate::tool::churn::ChurnOutcome::Error)
+                } else {
+                    outcome.results.iter().find(|r| r.id == *id).and_then(|r| {
+                        (!r.waiting_for_human).then(|| {
+                            crate::tool::churn::ChurnOutcome::from_result_text(&content_text(
+                                &r.output,
+                            ))
+                        })
+                    })
+                };
+                let Some(class) = outcome_class else {
+                    continue;
+                };
+                let signature = crate::tool::churn::call_signature(name, args_str);
+                if let Some(episode) = self.core.churn.observe(session_id, name, signature, class) {
+                    tracing::warn!(session_id = session_id.id, tool = name, "{episode}");
+                    self.core.notice.send(
+                        crate::types::NoticeKind::Attention,
+                        crate::tool::churn::CHURN_NOTICE_SOURCE,
+                        episode,
+                    );
+                    churn_episodes += 1;
+                }
+            }
+            if churn_episodes > 0 {
+                self.core
+                    .with_session_mut(session_id, |session| {
+                        session.run_state.record_churn(churn_episodes);
+                    })
+                    .await?;
+            }
             for result in &outcome.results {
                 let msg = ChatMessage::tool_with_images(
                     &result.id,
