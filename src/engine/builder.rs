@@ -42,6 +42,9 @@ pub struct AgentBuilder {
     /// Outer `None` = unset (the default watchdog); inner `None` = explicitly
     /// unbounded human time.
     interact_timeout: Option<Option<Duration>>,
+    /// First-byte deadline for LLM requests. `None` = the engine's
+    /// `DEFAULT_TTFB_TIMEOUT`.
+    llm_ttfb_timeout: Option<Duration>,
     /// Which `Deferred` tools the model may open this session. A product that
     /// registers [`crate::tool::ToolSearch`] MUST pass the same set it gave
     /// that tool, or openings land in a set the engine never reads.
@@ -70,6 +73,7 @@ impl AgentBuilder {
             action_backend: None,
             interact: None,
             interact_timeout: None,
+            llm_ttfb_timeout: None,
             activation: crate::tool::ToolActivation::new(),
         }
     }
@@ -177,6 +181,14 @@ impl AgentBuilder {
     /// phimint's TUI shape). Unset = [`DEFAULT_INTERACT_TIMEOUT`].
     pub fn interaction_timeout(mut self, interact_timeout: Option<Duration>) -> Self {
         self.interact_timeout = Some(interact_timeout);
+        self
+    }
+
+    /// First-byte deadline for LLM requests — the watchdog that turns a
+    /// silently stalled provider into a retryable error instead of a hung
+    /// session. Unset = `DEFAULT_TTFB_TIMEOUT`.
+    pub fn llm_ttfb_timeout(mut self, timeout: Duration) -> Self {
+        self.llm_ttfb_timeout = Some(timeout);
         self
     }
 
@@ -395,6 +407,10 @@ impl AgentBuilder {
         );
 
         let llm_engine = super::runtime::LlmEngine::new(self.provider.clone(), event_bus.clone());
+        let llm_engine = match self.llm_ttfb_timeout {
+            Some(timeout) => llm_engine.with_ttfb_timeout(timeout),
+            None => llm_engine,
+        };
 
         let withhold_config = self
             .config

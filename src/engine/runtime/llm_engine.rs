@@ -16,7 +16,13 @@ use crate::types::{AgentResult, ChatMessage, RuntimeEvent, SessionId};
 /// headers). Generous enough for slow providers cold-starting a long prompt
 /// (typical TTFT is well under 10 s), tight enough to surface a dead
 /// network within a minute instead of hanging forever.
-const TTFB_TIMEOUT: Duration = Duration::from_secs(60);
+/// First-byte deadline while awaiting a response: the shipped default.
+///
+/// 600 s — misfire cost >> late dead-link report. The old 60 s sat inside a
+/// provider's healthy TTFT spread (session swe-mimo-6690: successful calls
+/// ran 52–56 s to first byte; the 24th was killed at 60 s). Override per
+/// engine with [`LlmEngine::with_ttfb_timeout`].
+pub const DEFAULT_TTFB_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Build a `ChatRequest` from individual parameters.
 ///
@@ -174,6 +180,8 @@ pub struct LlmEngine {
     /// A staged provider swap waiting for the engine to go idle
     /// ([`Self::set_provider_when_idle`]).
     pending_provider: RwLock<Option<Arc<dyn llm_trait::LlmProvider>>>,
+    /// First-byte deadline for one request (see [`DEFAULT_TTFB_TIMEOUT`]).
+    ttfb_timeout: Duration,
 }
 
 impl LlmEngine {
@@ -184,7 +192,19 @@ impl LlmEngine {
             model_override: RwLock::new(None),
             active_runs: AtomicUsize::new(0),
             pending_provider: RwLock::new(None),
+            ttfb_timeout: DEFAULT_TTFB_TIMEOUT,
         }
+    }
+
+    /// Set the first-byte deadline for this engine ([`DEFAULT_TTFB_TIMEOUT`]).
+    pub fn with_ttfb_timeout(mut self, timeout: Duration) -> Self {
+        self.ttfb_timeout = timeout;
+        self
+    }
+
+    /// The first-byte deadline this engine cuts stalled requests at.
+    pub fn ttfb_timeout(&self) -> Duration {
+        self.ttfb_timeout
     }
 
     /// Get a clone of the current LLM provider.
@@ -291,17 +311,17 @@ impl LlmEngine {
                 tracing::info!("LLM request cancelled while awaiting response");
                 Err(crate::types::AgentError::Cancelled)
             }
-            result = tokio::time::timeout(TTFB_TIMEOUT, provider.stream(request)) => {
+            result = tokio::time::timeout(self.ttfb_timeout, provider.stream(request)) => {
                 match result {
                     Ok(inner) => inner.map(chat_stream_to_old).map_err(Into::into),
                     Err(_) => {
                         tracing::error!(
-                            timeout_secs = TTFB_TIMEOUT.as_secs(),
+                            timeout_secs = self.ttfb_timeout.as_secs(),
                             "LLM request timed out waiting for response (network stalled?)"
                         );
                         Err(crate::types::AgentError::Llm(format!(
                             "no response within {}s (network stalled or provider unreachable)",
-                            TTFB_TIMEOUT.as_secs()
+                            self.ttfb_timeout.as_secs()
                         )))
                     }
                 }

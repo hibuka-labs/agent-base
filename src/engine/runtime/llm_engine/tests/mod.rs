@@ -5,6 +5,7 @@ use llm_trait::{Capabilities, ChatRequest, ChatStream, LlmError, LlmProvider, Pr
 use std::pin::Pin;
 
 mod integrity;
+mod ttfb;
 
 struct StubProvider(&'static str);
 
