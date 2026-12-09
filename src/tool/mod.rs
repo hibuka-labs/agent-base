@@ -20,6 +20,7 @@ mod deferred;
 pub mod purpose;
 mod tool_search;
 pub use purpose::{PurposePolicy, PurposeVerdict};
+pub mod churn;
 pub mod withhold;
 pub use withhold::{ACCEPT_LARGE_OUTPUT_KEY, accepts_large_output, withheld_call_key};
 
