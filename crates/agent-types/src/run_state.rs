@@ -104,6 +104,11 @@ pub struct RunState {
     /// accepted.
     #[serde(default)]
     pub withheld_count: u32,
+    /// Session-lifetime count of churn episodes (空转 v1): stretches of tool
+    /// calls that brought neither new information nor task progress, each
+    /// reported once to the user.
+    #[serde(default)]
+    pub churn_count: u32,
 
     /// The latest tool batch parked on a human step (a design-canvas screen
     /// awaiting a pick) and no tool ran after it. Overwritten per batch by
@@ -197,6 +202,14 @@ impl RunState {
         self.withheld_count += n;
         self.withheld_count
     }
+
+    /// `n` churn episodes (空转 v1) were detected — stretches of calls with
+    /// neither new information nor task progress. Session-lifetime (not reset
+    /// per run): the badge the user sees is the session's total.
+    pub fn record_churn(&mut self, n: u32) -> u32 {
+        self.churn_count += n;
+        self.churn_count
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +274,7 @@ mod tests {
             silent_retries: 1,
             awaiting_human: true,
             withheld_count: 7,
+            churn_count: 4,
         };
 
         rs.reset_for_new_run();
@@ -270,6 +284,7 @@ mod tests {
         assert_eq!(rs.integrity_failures, 2);
         assert_eq!(rs.silent_retries, 1);
         assert_eq!(rs.withheld_count, 7);
+        assert_eq!(rs.churn_count, 4);
         assert_eq!(rs.turn_actions, 0);
         assert!(!rs.run_has_actions);
         assert!(rs.run_actions.is_empty());
@@ -467,6 +482,23 @@ mod tests {
         );
     }
 
+    /// protects: the churn count is session-lifetime (与 withheld_count 同款) —
+    /// episodes accumulate across runs and `reset_for_new_run` never clears
+    /// them, so the badge the user sees is the session's running total.
+    /// fails_when=churn is counted per run, or a new run zeroes the total.
+    #[test]
+    fn run_state_record_churn_is_session_lifetime() {
+        let mut rs = RunState::default();
+        rs.record_churn(2);
+        rs.record_churn(1);
+
+        assert_eq!(rs.churn_count, 3);
+
+        rs.reset_for_new_run();
+
+        assert_eq!(rs.churn_count, 3, "churn is session-lifetime, not per-run");
+    }
+
     #[test]
     fn pre_t7_wire_keys_are_read_through_aliases() {
         // A P2-era `run_state` payload: the counting fields still spelled
@@ -530,6 +562,7 @@ mod proptest_tests {
                 silent_retries: 0,
                 awaiting_human: true,
                 withheld_count: 0,
+                churn_count: 0,
             };
             rs.reset_for_new_run();
             // Session-lifetime count survives; run-level state is zeroed.
