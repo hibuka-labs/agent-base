@@ -64,4 +64,7 @@ pub struct TurnContext {
     /// Session-lifetime count of tool results withheld for size (闸2 receipts
     /// that replaced an over-threshold output).
     pub withheld_count: u32,
+    /// Session-lifetime count of churn episodes (空转 v1): stretches of tool
+    /// calls that brought neither new information nor task progress.
+    pub churn_count: u32,
 }

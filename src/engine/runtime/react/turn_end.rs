@@ -8,10 +8,11 @@ impl RuntimeCore {
     pub(super) async fn fire_turn_end(&self, ctx: TurnEndCtx<'_>) {
         let duration_ms = ctx.turn_start.elapsed().as_millis() as u64;
         // Session-lifetime counters (metrics seam): how many corrupt batches
-        // this session saw, how many silent retries it spent, and how many
-        // results it withheld for size. Read at turn end so the numbers reflect
-        // the round that just committed.
-        let (silent_retries, integrity_failures, withheld_count) = self
+        // this session saw, how many silent retries it spent, how many
+        // results it withheld for size, and how many churn episodes the user
+        // was shown. Read at turn end so the numbers reflect the round that
+        // just committed.
+        let (silent_retries, integrity_failures, withheld_count, churn_count) = self
             .session_manager
             .session_or_err(ctx.session_id)
             .await
@@ -20,9 +21,10 @@ impl RuntimeCore {
                     s.run_state.silent_retries,
                     s.run_state.integrity_failures,
                     s.run_state.withheld_count,
+                    s.run_state.churn_count,
                 )
             })
-            .unwrap_or((0, 0, 0));
+            .unwrap_or((0, 0, 0, 0));
 
         let turn_ctx = crate::types::TurnContext {
             session_id: ctx.session_id.id,
@@ -49,6 +51,7 @@ impl RuntimeCore {
             silent_retries,
             integrity_failures,
             withheld_count,
+            churn_count,
         };
 
         let callbacks = self.turn_end_callbacks.read().unwrap();
