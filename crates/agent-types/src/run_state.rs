@@ -277,6 +277,7 @@ mod tests {
             run_has_actions: true,
             run_actions: vec!["read_file".into()],
             reasoning_only_strikes: 2,
+            total_reasoning_only_turns: 6,
             empty_response_strikes: 1,
             nudge_count: 3,
             thinking_disabled_for_rest_of_run: true,
@@ -297,6 +298,9 @@ mod tests {
         assert_eq!(rs.silent_retries, 1);
         assert_eq!(rs.withheld_count, 7);
         assert_eq!(rs.churn_count, 4);
+        // The run-lifetime reasoning-only counter is NOT reset either: it
+        // bounds the whole run, so it must survive the run boundary.
+        assert_eq!(rs.total_reasoning_only_turns, 6);
         assert_eq!(rs.turn_actions, 0);
         assert!(!rs.run_has_actions);
         assert!(rs.run_actions.is_empty());
@@ -565,6 +569,7 @@ mod proptest_tests {
                 run_has_actions,
                 run_actions: vec!["tool_a".into(), "tool_b".into()],
                 reasoning_only_strikes,
+                total_reasoning_only_turns: 0,
                 empty_response_strikes,
                 nudge_count,
                 thinking_disabled_for_rest_of_run: true,

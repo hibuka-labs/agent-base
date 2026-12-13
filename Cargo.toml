@@ -58,11 +58,3 @@ wiremock = "0.6"
 name = "tool_registry"
 harness = false
 
-# LOCAL DEV ONLY — DO NOT COMMIT
-# The release script strips this section (publish resolves from crates.io).
-# Restored after each release so the sibling checkouts stay visible: a local
-# change in a family crate must reach phimint without a publish.
-[patch.crates-io]
-llm-trait = { path = "../llm-providers/llm-trait" }
-llm-unified = { path = "../llm-providers" }
-agent-types = { path = "crates/agent-types" }
