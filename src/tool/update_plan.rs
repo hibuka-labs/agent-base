@@ -29,7 +29,7 @@ pub struct UpdatePlanTool {
 /// - Truncates to max 60 chars (terminal-friendly)
 /// - Strips leading/trailing whitespace
 /// - Falls back to raw text if normalization produces empty string
-fn normalize_step_text(raw: &str) -> String {
+pub fn normalize_step_text(raw: &str) -> String {
     let text = raw.trim();
 
     // Step 1: Strip "Step N: " / "step N. " prefix (English)

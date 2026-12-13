@@ -60,6 +60,17 @@ pub struct RunState {
     /// is produced. Used by the react loop to fail instead of looping forever
     /// on a reasoning-model runaway.
     pub reasoning_only_strikes: usize,
+    /// Number of reasoning-only turns in the WHOLE run — never reset by a
+    /// tool call (unlike `reasoning_only_strikes`, which is consecutive).
+    ///
+    /// The consecutive counter answers "is the model stuck right now?"; this
+    /// one answers "has this model been stuck all along?". An intermittent
+    /// offender — nudge, one token tool call, think again — resets the
+    /// consecutive counter every time and would never escalate, so the run
+    /// would burn its whole budget without ever landing anything. This is the
+    /// bound that stops that.
+    #[serde(default)]
+    pub total_reasoning_only_turns: usize,
     /// Number of consecutive LLM turns that produced a completely empty response
     /// (no text, no reasoning, no tool call). Reset to 0 when a normal response
     /// or tool call is produced. Used by the react loop to retry a bounded
@@ -159,6 +170,7 @@ impl RunState {
     pub fn record_reasoning_only(&mut self) -> usize {
         self.empty_response_strikes = 0;
         self.reasoning_only_strikes += 1;
+        self.total_reasoning_only_turns += 1;
         if self.reasoning_only_strikes >= 3 {
             self.thinking_disabled_for_rest_of_run = true;
         }

@@ -73,9 +73,10 @@ impl RuntimeCore {
                     s.run_state.original_thinking_enabled,
                     s.run_state.truncation_strikes > 0,
                     s.run_state.awaiting_human,
+                    s.run_state.total_reasoning_only_turns,
                 )
             })
-            .unwrap_or((0, 0, false, vec![], false, false, false));
+            .unwrap_or((0, 0, false, vec![], false, false, false, 0));
 
         GuardCtx {
             session_id: turn_ctx.session_id.clone(),
@@ -85,6 +86,7 @@ impl RuntimeCore {
             finish_reason: turn_ctx.finish_reason.clone(),
             available_tools: turn_ctx.available_tools.to_vec(),
             reasoning_only_strikes: session_data.0,
+            total_reasoning_only_turns: session_data.7,
             empty_response_strikes: session_data.1,
             run_has_actions: session_data.2,
             run_actions: session_data.3,
@@ -196,6 +198,7 @@ mod tests {
             finish_reason: FinishReason::Stop,
             available_tools: vec!["tool1".to_string()],
             reasoning_only_strikes: 0,
+            total_reasoning_only_turns: 0,
             empty_response_strikes: 0,
             run_has_actions: false,
             last_tool_calls_invalid: false,
@@ -229,6 +232,7 @@ mod tests {
             finish_reason: FinishReason::Stop,
             available_tools: vec![],
             reasoning_only_strikes: 1,
+            total_reasoning_only_turns: 1,
             empty_response_strikes: 0,
             run_has_actions: false,
             last_tool_calls_invalid: false,
@@ -266,6 +270,7 @@ mod tests {
             finish_reason: FinishReason::Stop,
             available_tools: vec![],
             reasoning_only_strikes: 0,
+            total_reasoning_only_turns: 0,
             empty_response_strikes: 0,
             run_has_actions: false,
             last_tool_calls_invalid: false,

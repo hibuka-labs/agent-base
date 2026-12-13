@@ -12,7 +12,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "agent-base"
 version = "0.16.2"
 dependencies = [
- "agent-types 0.9.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "agent-types",
  "anyhow",
  "async-openai",
  "async-trait",
@@ -51,17 +51,6 @@ version = "0.9.1"
 dependencies = [
  "llm-trait",
  "proptest",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "agent-types"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50741275a27c5cdfd1adfa329b8cd8e6580715b2c289aff14ad3335de68185fc"
-dependencies = [
- "llm-trait",
  "serde",
  "serde_json",
 ]
@@ -1373,8 +1362,6 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "llm-trait"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9de787fea4b16afc80e7938ed3d19b55a9ebfb9a392739a0590901698560f73"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1390,8 +1377,6 @@ dependencies = [
 [[package]]
 name = "llm-unified"
 version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ec8ec77f83e3bf4184a23859df0bba38fe78f47b7865e82211d653dee4dbd58"
 dependencies = [
  "async-trait",
  "clap",

@@ -206,7 +206,15 @@ impl RuntimeCore {
                     );
                     for msg in steering_msgs {
                         self.with_session_mut(session_id, |session| {
-                            session.push_message(MessageRole::User, &msg);
+                            // Same face as a real turn's input: the pictures
+                            // ride the user message through the vision
+                            // channel (session 20261207_3039458e — a steer
+                            // that pushed text alone left the model blind).
+                            if msg.images.is_empty() {
+                                session.push_message(MessageRole::User, &msg.text);
+                            } else {
+                                session.push_user_message_with_images(msg.text, msg.images);
+                            }
                         })
                         .await?;
                     }

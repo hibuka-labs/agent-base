@@ -36,6 +36,7 @@ mod notice_pump;
 mod resume_code_backend;
 mod resume_recovery;
 mod run_errors;
+mod steering;
 mod terminal_events;
 mod truncation;
 mod truncation_partial;

@@ -80,6 +80,10 @@ pub struct GuardCtx {
     pub available_tools: Vec<String>,
     // RunState information
     pub reasoning_only_strikes: usize,
+    /// Reasoning-only turns in the whole run (never reset by a tool call).
+    /// The bound for an intermittent offender, which the consecutive
+    /// `reasoning_only_strikes` cannot see.
+    pub total_reasoning_only_turns: usize,
     pub empty_response_strikes: usize,
     #[serde(alias = "run_has_tool_calls")]
     pub run_has_actions: bool,

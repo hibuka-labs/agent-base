@@ -33,7 +33,7 @@ pub mod prelude {
 // ---------------------------------------------------------------------------
 pub use engine::{
     AgentBuilder, AgentRuntime, AgentSession, DefaultPipeline, InMemorySessionStore, QueueMode,
-    SessionId, SessionStore, ToolExecutionPipeline,
+    SessionId, SessionStore, SteerMessage, ToolExecutionPipeline,
 };
 
 // ---------------------------------------------------------------------------
@@ -59,9 +59,10 @@ pub use engine::{
 // Tools
 // ---------------------------------------------------------------------------
 pub use tool::{
-    ActivationContext, AutoContinueTool, Content, DeferredTool, DenyAllToolPolicy, ExecClock,
-    ExecPauseGuard, PurposePolicy, PurposeVerdict, Tool, ToolActivation, ToolContext, ToolDecision,
-    ToolExposure, ToolMetadata, ToolPolicy, ToolRegistry, ToolSearch, TypedTool, UpdatePlanTool,
+    ActivateTool, ActivationContext, AutoContinueTool, Content, DeferredTool, DenyAllToolPolicy,
+    ExecClock, ExecPauseGuard, PurposePolicy, PurposeVerdict, Tool, ToolActivation, ToolContext,
+    ToolDecision, ToolExposure, ToolMetadata, ToolPolicy, ToolRegistry, ToolSearch, TypedTool,
+    UpdatePlanTool, normalize_step_text,
 };
 
 // ---------------------------------------------------------------------------

@@ -25,7 +25,7 @@ mod tool_engine;
 pub(super) const DEFAULT_MAX_TURNS: u32 = 160;
 
 pub use llm_engine::{LlmEngine, LlmTurnResult, ProviderHandle};
-pub use message_queue::QueueMode;
+pub use message_queue::{QueueMode, SteerMessage};
 pub use notify::NoticeHandle;
 pub(crate) use plan_runner::RuntimeCore;
 pub use session_manager::SessionManager;
@@ -433,18 +433,25 @@ impl AgentRuntime {
         self.runner.message_queue.steer(message);
     }
 
+    /// Push a steering message that carries pictures: the images wait in the
+    /// queue with the text and land in the session together at the next tool
+    /// boundary (`steer` alone is the text-only face).
+    pub fn steer_with_images(&self, message: String, images: Vec<crate::types::ImageAttachment>) {
+        self.runner.message_queue.steer_with_images(message, images);
+    }
+
     /// Snapshot the pending steering messages in FIFO order. A host UI's
     /// source of truth for "what is still queued": display, take-back gating,
     /// and turn-end flush all read the queue through here instead of keeping
     /// a mirror that can drift from the real drains.
-    pub fn steering_snapshot(&self) -> Vec<String> {
+    pub fn steering_snapshot(&self) -> Vec<SteerMessage> {
         self.runner.message_queue.snapshot_steering()
     }
 
     /// Drain **every** pending steering message and return them in FIFO
     /// order. Used for take-back (back into the input box) and turn-end flush
     /// (auto-send what never reached a tool boundary).
-    pub fn take_steering(&self) -> Vec<String> {
+    pub fn take_steering(&self) -> Vec<SteerMessage> {
         self.runner.message_queue.take_steering()
     }
 

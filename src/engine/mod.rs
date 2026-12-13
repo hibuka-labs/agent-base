@@ -44,6 +44,7 @@ pub use runtime::AgentRuntime;
 pub use runtime::LlmTurnResult;
 pub use runtime::QueueMode;
 pub use runtime::SessionManager;
+pub use runtime::SteerMessage;
 pub use safety::TurnToolLimitMiddleware;
 pub use session::AgentSession;
 #[cfg(feature = "fuzzing")]

@@ -28,8 +28,16 @@ pub use activation::ToolActivation;
 pub use deferred::DeferredTool;
 pub use tool_search::ToolSearch;
 
+/// The pre-rename name of [`ToolSearch`].
+///
+/// `activate_tool` opened one tool per call; `tool_search` opens a group. The
+/// old name stays as an alias so a crate that re-exports it (`phi-agent` 0.26.x
+/// does, from `agent_base`) keeps compiling against this minor — a rename
+/// inside one minor must not break a published downstream.
+pub type ActivateTool = ToolSearch;
+
 pub use auto_continue::AutoContinueTool;
-pub use update_plan::UpdatePlanTool;
+pub use update_plan::{UpdatePlanTool, normalize_step_text};
 
 pub use policy::{DenyAllToolPolicy, ToolDecision, ToolPolicy};
 
