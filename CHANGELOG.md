@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-13
+
+### Added
+- `SteerMessage`: queued steering messages carry image chips to the next tool boundary
+- Churn detector (空转 v1): window/signatures/episode triggers; `churn_count` on TurnContext/RunState
+- Three-tier purpose injection, call gate, ordered activation
+- `AgentBuilder::llm_ttfb_timeout` / `LlmEngine::with_ttfb_timeout`; TTFB watchdog default 600s
+- agent-types: `GuardCtx.total_reasoning_only_turns`, `RunState.withheld_count`
+
+### Fixed
+- Tool output budget clamped to the withhold threshold
+
+
 ## [0.16.2] - 2026-12-04
 
 ### Added
