@@ -1,5 +1,6 @@
 //! Image mechanics shared by tools and the wire layer: magic sniffing,
-//! header-only dimension reads, the downscale-to-fit pass, and the
+//! header-only dimension reads, the downscale-to-fit pass, the JPEG q85
+//! re-encode fallback, and the
 //! per-image / per-message byte budget that keeps request bodies under the
 //! gateway's limit (the HTTP 413 cure — see [`apply_image_budget`]).
 //!
@@ -18,9 +19,9 @@ use llm_trait::message::{ChatMessage, ImageAttachment};
 pub const MAX_WIRE_LONG_EDGE: u32 = 1568;
 
 /// Per-image wire budget, in base64 characters (the on-the-wire size).
-/// ~2.6 MB of raw pixels — after the downscale pass only the most
-/// pathological screenshot can reach it, and such a one is refused with an
-/// inventory instead of silently thinned.
+/// ~2.6 MB of raw pixels — after the downscale and JPEG re-encode passes
+/// only an incompressible picture can reach it, and such a one is refused
+/// with an inventory instead of silently thinned.
 pub const MAX_IMAGE_BASE64_BYTES: usize = 3_500_000;
 
 /// Per-message wire budget for all of its pictures together, in base64
@@ -113,17 +114,7 @@ pub fn downscale_to_fit(bytes: &[u8]) -> Result<(Vec<u8>, Dims, Dims), String> {
         Some("image/jpeg") => image::ImageFormat::Jpeg,
         _ => return Err("not a PNG/JPEG image (magic bytes do not match)".to_string()),
     };
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
-    // Untrusted bytes get a hard allocation ceiling before any decode —
-    // a "small" file can declare a monstrous canvas.
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(32_000);
-    limits.max_image_height = Some(32_000);
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader
-        .decode()
-        .map_err(|e| format!("image decode failed: {e}"))?;
+    let img = decode_bounded(bytes, format)?;
     let original = (img.width(), img.height());
     let long_edge = original.0.max(original.1);
     if long_edge <= MAX_WIRE_LONG_EDGE {
@@ -159,12 +150,55 @@ fn pretty_bytes(n: usize) -> String {
     }
 }
 
+/// Second-chance byte shed for a picture the same-format shrink could not
+/// fit: re-encode it as JPEG q85. A photo-like PNG keeps its megabytes at
+/// any canvas size (the 4.78 MB pig-ear test card of session
+/// 20261215_04fe3834 still carried 3.7 MB of base64 after the downscale);
+/// as JPEG the same pixels cost ~7x less wire. The caller takes the result
+/// only when strictly smaller — an incompressible picture keeps its bytes
+/// and is judged by them.
+pub fn reencode_jpeg_q85(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let format = match sniff_mime(bytes) {
+        Some("image/png") => image::ImageFormat::Png,
+        Some("image/jpeg") => image::ImageFormat::Jpeg,
+        _ => return Err("not a PNG/JPEG image (magic bytes do not match)".to_string()),
+    };
+    let img = decode_bounded(bytes, format)?;
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+    encoder
+        .encode_image(&img)
+        .map_err(|e| format!("JPEG re-encode failed: {e}"))?;
+    Ok(out)
+}
+
+/// Decode a PNG/JPEG payload pixel-full, under a hard allocation ceiling —
+/// untrusted bytes may declare a monstrous canvas. The shared decode step
+/// of the shrink and re-encode passes.
+fn decode_bounded(bytes: &[u8], format: image::ImageFormat) -> Result<image::DynamicImage, String> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32_000);
+    limits.max_image_height = Some(32_000);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|e| format!("image decode failed: {e}"))
+}
+
 /// Why the request never left the machine: the full size inventory of every
 /// picture it carried, plus the lines that crossed the budget. Surfaced as
 /// a run error — the request is refused WHOLE, never thinned.
 #[derive(Debug, Clone)]
 pub struct ImageBudgetError {
     pub inventory: Vec<String>,
+    /// A single picture crossed [`MAX_IMAGE_BASE64_BYTES`] even after the
+    /// downscale and JPEG re-encode passes.
+    pub over_per_image: bool,
+    /// The pictures of one message together crossed
+    /// [`MAX_MESSAGE_IMAGES_BASE64_BYTES`].
+    pub over_per_message: bool,
 }
 
 impl std::fmt::Display for ImageBudgetError {
@@ -176,11 +210,17 @@ impl std::fmt::Display for ImageBudgetError {
         for line in &self.inventory {
             writeln!(f, "  {line}")?;
         }
-        write!(
-            f,
-            "guidance: downscale the screenshot before pasting (long edge <= \
-             {MAX_WIRE_LONG_EDGE}px) or split the pictures across fewer messages."
-        )
+        // Guidance names the remedy for the line that was actually crossed:
+        // one dense picture is cropped or viewed in regions; a message
+        // carrying too many pictures is spread across more messages.
+        let mut remedies = Vec::new();
+        if self.over_per_image {
+            remedies.push("crop the picture or look at a smaller region of it");
+        }
+        if self.over_per_message {
+            remedies.push("spread the pictures across more messages");
+        }
+        write!(f, "guidance: {}", remedies.join("; "))
     }
 }
 
@@ -188,14 +228,16 @@ impl std::error::Error for ImageBudgetError {}
 
 /// Prepare every picture for the wire and enforce the byte budget.
 ///
-/// Per picture: shrink to [`MAX_WIRE_LONG_EDGE`] (same format), then measure
-/// the base64 it now occupies. Per message: the sum of its pictures. Over
+/// Per picture: shrink to [`MAX_WIRE_LONG_EDGE`] (same format); if the
+/// base64 it now occupies still crosses [`MAX_IMAGE_BASE64_BYTES`], re-encode
+/// as JPEG q85 and measure again. Per message: the sum of its pictures. Over
 /// either line the WHOLE send is refused with [`ImageBudgetError`] — this is
 /// the one place a picture may leave the wire, and it does so with an
 /// inventory, never a silent drop. Word-only messages pass untouched.
 pub fn apply_image_budget(messages: &mut [ChatMessage]) -> Result<(), ImageBudgetError> {
     let mut inventory: Vec<String> = Vec::new();
-    let mut over_budget = false;
+    let mut over_per_image = false;
+    let mut over_per_message = false;
 
     for (mi, message) in messages.iter_mut().enumerate() {
         let images = match message {
@@ -241,9 +283,31 @@ pub fn apply_image_budget(messages: &mut [ChatMessage]) -> Result<(), ImageBudge
                     ));
                 }
             }
+            // Second-chance byte shed: the same-format shrink only removes
+            // pixels, and a photo-like PNG keeps its megabytes at any canvas
+            // size. Over the line is re-encoded as JPEG q85 and re-measured
+            // before it is judged — strictly-smaller-or-nothing, so an
+            // incompressible picture keeps its bytes and is judged by them.
+            if data.len() > MAX_IMAGE_BASE64_BYTES
+                && let Ok(raw) = from_base64(data)
+                && sniff_mime(&raw).is_some()
+                && let Ok(jpeg) = reencode_jpeg_q85(&raw)
+                && base64_len(jpeg.len()) < data.len()
+            {
+                let before = data.len();
+                *data = to_base64(&jpeg);
+                *media_type = Some("image/jpeg".to_string());
+                inventory.push(format!(
+                    "message {}, image {}: re-encoded to JPEG q85 ({} -> {} base64)",
+                    mi + 1,
+                    ii + 1,
+                    pretty_bytes(before),
+                    pretty_bytes(data.len())
+                ));
+            }
             let size = data.len();
             let flag = if size > MAX_IMAGE_BASE64_BYTES {
-                over_budget = true;
+                over_per_image = true;
                 " [OVER per-image budget]"
             } else {
                 ""
@@ -261,7 +325,7 @@ pub fn apply_image_budget(messages: &mut [ChatMessage]) -> Result<(), ImageBudge
             message_bytes += size;
         }
         if message_bytes > MAX_MESSAGE_IMAGES_BASE64_BYTES {
-            over_budget = true;
+            over_per_message = true;
             inventory.push(format!(
                 "message {}: {} of pictures total [OVER per-message budget of {}]",
                 mi + 1,
@@ -271,8 +335,12 @@ pub fn apply_image_budget(messages: &mut [ChatMessage]) -> Result<(), ImageBudge
         }
     }
 
-    if over_budget {
-        Err(ImageBudgetError { inventory })
+    if over_per_image || over_per_message {
+        Err(ImageBudgetError {
+            inventory,
+            over_per_image,
+            over_per_message,
+        })
     } else {
         Ok(())
     }
@@ -495,6 +563,14 @@ mod tests {
             text.contains("OVER per-message budget"),
             "the sum violator is named: {text}"
         );
+        assert!(
+            text.contains("more messages"),
+            "the guidance names the real remedy for a sum violation: {text}"
+        );
+        assert!(
+            !text.contains("smaller region"),
+            "a sum violation does not send the user cropping one picture: {text}"
+        );
     }
 
     /// protects: a fitting picture that CAN be parsed is downscaled before
@@ -522,5 +598,159 @@ mod tests {
         };
         assert!(data.len() < raw_len, "the wire payload was shrunk");
         assert_eq!(sniff_mime(&from_base64(data).unwrap()), Some("image/png"));
+    }
+
+    /// Photo-like RGB texture: smooth gradient + per-channel LCG jitter —
+    /// the entropy shape of a real camera capture (the 4.78 MB pig-ear test
+    /// card of session 20261215_04fe3834, 1.7 bytes/px after the shrink),
+    /// which solid-color fixtures cannot reproduce. Deterministic LCG: same
+    /// bytes on every run.
+    fn photo_png(w: u32, h: u32, jitter: u32) -> Vec<u8> {
+        let state = std::cell::Cell::new(0x9E37_79B9_7F4A_7C15u64);
+        let lcg = || {
+            let mut s = state
+                .get()
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1);
+            state.set(s);
+            s ^= s >> 29;
+            (s >> 40) as u32
+        };
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            let base = [
+                (x * 255 / w.max(1)) as u8,
+                (y * 255 / h.max(1)) as u8,
+                ((x + y) * 255 / (w + h).max(1)) as u8,
+            ];
+            let mut px = [0u8; 3];
+            for (c, p) in px.iter_mut().enumerate() {
+                let j = (lcg() % (2 * jitter + 1)) as i32 - jitter as i32;
+                *p = (base[c] as i32 + j).clamp(0, 255) as u8;
+            }
+            image::Rgb(px)
+        });
+        let mut out = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .expect("encode photo png");
+        out
+    }
+
+    /// Full-range RGB white noise — the picture NO re-encode can shed:
+    /// every pixel is pure entropy in all three channels. Deterministic LCG.
+    fn noise_png(w: u32, h: u32) -> Vec<u8> {
+        let state = std::cell::Cell::new(0x9E37_79B9_7F4A_7C15u64);
+        let lcg = || {
+            let mut s = state
+                .get()
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1);
+            state.set(s);
+            s ^= s >> 29;
+            (s >> 40) as u32
+        };
+        let img = image::RgbImage::from_fn(w, h, |_, _| {
+            image::Rgb([lcg() as u8, lcg() as u8, lcg() as u8])
+        });
+        let mut out = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .expect("encode noise png");
+        out
+    }
+
+    /// protects: a photo-like PNG over the per-image line is re-encoded as
+    /// JPEG before the send is judged — the picture travels instead of the
+    /// whole request being refused (the 4.78 MB pig-ear test card of session
+    /// 20261215_04fe3834). fails_when: the gate refuses a send for bytes its
+    /// own fallback could have shed, or the wire declares a media_type the
+    /// bytes no longer match. no_claim: JPEG quality for scientific use.
+    #[test]
+    fn an_over_budget_photo_png_falls_back_to_jpeg_and_travels() {
+        let png = photo_png(1568, 1025, 20);
+        let before = to_base64(&png);
+        assert!(
+            before.len() > MAX_IMAGE_BASE64_BYTES,
+            "fixture: over the per-image line before ({})",
+            before.len()
+        );
+        let mut messages = vec![ChatMessage::tool_with_images(
+            "t1",
+            "a photo-like picture",
+            vec![ImageAttachment::Base64 {
+                data: before.clone(),
+                media_type: Some("image/png".to_string()),
+                detail: None,
+            }],
+        )];
+        apply_image_budget(&mut messages).expect("the JPEG fallback sheds the bytes");
+        let ChatMessage::Tool { images, .. } = &messages[0] else {
+            panic!("expected a tool result");
+        };
+        let ImageAttachment::Base64 {
+            data, media_type, ..
+        } = &images[0]
+        else {
+            panic!("expected a base64 attachment");
+        };
+        assert!(data.len() < before.len(), "the wire payload is smaller");
+        assert!(data.len() <= MAX_IMAGE_BASE64_BYTES, "and it fits the line");
+        assert_eq!(
+            sniff_mime(&from_base64(data).unwrap()),
+            Some("image/jpeg"),
+            "the bytes are JPEG now"
+        );
+        assert_eq!(
+            media_type.as_deref(),
+            Some("image/jpeg"),
+            "the wire declaration matches the bytes"
+        );
+    }
+
+    /// protects: the fallback is judged honestly — a picture JPEG cannot
+    /// save is still refused whole, with the inventory naming it and the
+    /// guidance naming the real remedy (the guard keeps its teeth; "nothing
+    /// is silently dropped" survives the new pass). fails_when: an
+    /// over-budget picture travels because the fallback was assumed to
+    /// help, or the guidance sends a per-image case splitting messages.
+    /// no_claim: where exactly the JPEG-resistant line sits.
+    #[test]
+    fn a_picture_the_jpeg_fallback_cannot_save_is_still_refused() {
+        let png = noise_png(1568, 1568);
+        let before = to_base64(&png);
+        assert!(
+            before.len() > MAX_IMAGE_BASE64_BYTES,
+            "fixture: over the per-image line before ({})",
+            before.len()
+        );
+        let mut messages = vec![ChatMessage::tool_with_images(
+            "t1",
+            "pure noise",
+            vec![ImageAttachment::Base64 {
+                data: before,
+                media_type: Some("image/png".to_string()),
+                detail: None,
+            }],
+        )];
+        let err = apply_image_budget(&mut messages).expect_err("no re-encode saves this one");
+        let text = err.to_string();
+        assert!(
+            text.contains("OVER per-image budget"),
+            "the violator is named: {text}"
+        );
+        assert!(
+            text.contains("smaller region"),
+            "the guidance names the real remedy for a per-image violation: {text}"
+        );
+        assert!(
+            !text.contains("more messages"),
+            "a per-image violation does not send the user splitting messages: {text}"
+        );
+        let ChatMessage::Tool { images, .. } = &messages[0] else {
+            panic!("expected a tool result");
+        };
+        assert_eq!(
+            images.len(),
+            1,
+            "the picture is still attached to the message"
+        );
     }
 }
