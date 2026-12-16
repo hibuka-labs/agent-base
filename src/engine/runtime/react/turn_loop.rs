@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
-use crate::engine::context::ContextWindowManager;
+use crate::engine::context::{CompactionKind, ContextWindowManager};
 use crate::engine::executor::ParseOutcome;
 use crate::engine::middleware::{PostLlmCtx, PreLlmCtx};
 use crate::engine::runtime::plan_runner::RuntimeCore;
@@ -504,6 +504,7 @@ impl RuntimeCore {
                                     "{}",
                                     outcome.kind.trigger_log()
                                 );
+                                let mut installed = false;
                                 self.with_session_mut(session_id, |session| {
                                     if let Err(e) = session.set_chat_messages(outcome.messages) {
                                         tracing::warn!(
@@ -511,9 +512,24 @@ impl RuntimeCore {
                                             error = %e,
                                             "compactor output rejected: invalid message sequence, discarding"
                                         );
+                                    } else {
+                                        installed = true;
                                     }
                                 })
                                 .await?;
+                                // Churn window (空转 v1) closes with a history
+                                // replacement: the window records which result
+                                // hashes the model has already seen, and a reset
+                                // installs messages it has not. Its residue lines
+                                // even instruct a re-read ("call view_image(path)
+                                // to re-inspect"), so that re-read is progress —
+                                // judging it against hashes from the old window
+                                // would report the family's own advice as churn.
+                                // Appends (Reminder/Fallback) leave prior messages
+                                // intact and keep the window.
+                                if installed && outcome.kind == CompactionKind::Reset {
+                                    self.churn.reset_window(session_id);
+                                }
                                 if let Some(done) = outcome.kind.completion_log() {
                                     tracing::info!(session_id = session_id.id, "{}", done);
                                 }

@@ -27,6 +27,7 @@ use std::task::{Context, Poll};
 
 mod cancel_paths;
 mod cap_grace;
+mod churn_reset;
 mod ephemeral;
 mod event_order;
 mod guards;

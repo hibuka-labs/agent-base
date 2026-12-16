@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Churn window closes with a history replacement: a `CompactionKind::Reset`
+  now re-arms the per-session window, so a re-read the rotated history itself
+  invited (a residue line says "call view_image(path) to re-inspect") no longer
+  counts as a stale repeat. Appends (`Reminder`/`Fallback`) leave the window
+  intact.
+
 ## [0.16.3] - 2026-12-13
 
 ### Added
