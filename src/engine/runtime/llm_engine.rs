@@ -480,14 +480,28 @@ impl LlmEngine {
                         break;
                     };
 
+                    // TTFT is the first *content* chunk — Text, Thought or
+                    // ToolCall — not just Text. Most turns open with a tool
+                    // call or a thought (93% of the SWE-350 turns never
+                    // reached the Text branch), so gating on Text left
+                    // ttft_ms at 0 for nearly every turn. Usage/Stop
+                    // control chunks still do not count.
+                    if first_token
+                        && matches!(
+                            &chunk,
+                            Ok(StreamChunk::Text(_))
+                                | Ok(StreamChunk::Thought(_))
+                                | Ok(StreamChunk::ToolCall(_))
+                        )
+                    {
+                        let ttft = start.elapsed();
+                        aggregator.ttft_ms = ttft.as_millis() as u64;
+                        tracing::info!(session_id = session_id.id, ?ttft, "LLM first token received");
+                        first_token = false;
+                    }
+
                     match chunk {
                         Ok(StreamChunk::Text(text)) => {
-                            if first_token {
-                                let ttft = start.elapsed();
-                                aggregator.ttft_ms = ttft.as_millis() as u64;
-                                tracing::info!(session_id = session_id.id, ?ttft, "LLM first token received");
-                                first_token = false;
-                            }
                             // Emit unconditionally: some providers interleave
                             // text between/after tool_call chunks. Suppressing
                             // on is_tool_call hides real content from the user

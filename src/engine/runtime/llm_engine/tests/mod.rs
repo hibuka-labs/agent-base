@@ -6,6 +6,7 @@ use std::pin::Pin;
 
 mod integrity;
 mod ttfb;
+mod ttft;
 
 struct StubProvider(&'static str);
 
