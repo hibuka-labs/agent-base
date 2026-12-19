@@ -122,6 +122,44 @@ impl AgentSession {
         &mut self.chat_messages
     }
 
+    /// Execute a history rewrite ([`HistoryOp`]) — the one shared path every
+    /// history rewrite rides (guard rollbacks today; rotation/compaction
+    /// later). Mechanism only: the payload semantics belong to the caller.
+    pub fn apply_history_op(&mut self, op: &crate::types::HistoryOp) {
+        use crate::types::HistoryOp;
+        match op {
+            HistoryOp::Rollback { steps, then } => {
+                self.rollback_turns(*steps);
+                if let Some(msg) = then {
+                    self.push_message(MessageRole::User, msg.clone());
+                }
+            }
+        }
+    }
+
+    /// Roll back `steps` logical turns: one Assistant message plus everything
+    /// after it (tool results, nudges) until the next Assistant is one turn.
+    /// `steps` at or beyond the turn count empties the history (System rows
+    /// are kept). The world is untouched — only the model's view of the past
+    /// changes.
+    pub fn rollback_turns(&mut self, steps: usize) {
+        let starts: Vec<usize> = self
+            .chat_messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| matches!(m, ChatMessage::Assistant { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        let groups = starts.len();
+        if steps >= groups {
+            self.chat_messages
+                .retain(|m| matches!(m, ChatMessage::System { .. }));
+            return;
+        }
+        let cut = starts[groups - steps];
+        self.chat_messages.truncate(cut);
+    }
+
     pub fn is_action_allowed(&self, action_key: &str) -> bool {
         self.always_allowed_actions.contains(action_key)
     }

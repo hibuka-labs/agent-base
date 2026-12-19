@@ -412,3 +412,74 @@ fn recount_actions_from_messages_counts_the_assistant_lens() {
     s.recount_actions_from_messages();
     assert_eq!(s.run_state.total_actions, 1);
 }
+
+/// Value: protects=the history-control primitive every guard rollback rides
+/// (2026-12-19 throttle work): rolling back N turns removes the newest N
+/// assistant turns (with their tool results) and nothing else.
+/// fails_when=steps are counted wrong or older rows leak away.
+/// why_new=the op executor is new.
+#[test]
+fn rollback_turns_removes_newest_turns_only() {
+    let mut s = make_session();
+    s.push_message(MessageRole::System, "sys");
+    s.push_message(MessageRole::User, "task");
+    s.push_message(MessageRole::Assistant, "a1");
+    s.push_tool_result("id1", "r1");
+    s.push_message(MessageRole::Assistant, "a2");
+    s.push_tool_result("id2", "r2");
+    s.rollback_turns(1);
+    let texts: Vec<String> = s
+        .chat_messages()
+        .iter()
+        .map(|m| match m {
+            ChatMessage::System { content, .. }
+            | ChatMessage::User { content, .. }
+            | ChatMessage::Assistant {
+                content: Some(content),
+                ..
+            } => content.clone(),
+            ChatMessage::Tool { content, .. } => content.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert_eq!(texts, vec!["sys", "task", "a1", "r1"], "{texts:?}");
+}
+
+/// Value: protects=the documented over-rollback semantics — past the end of
+/// history the conversation is empty except the system rows.
+/// fails_when=over-rollback keeps stale rows. why_new=the op executor is new.
+#[test]
+fn rollback_past_the_end_keeps_only_system() {
+    let mut s = make_session();
+    s.push_message(MessageRole::System, "sys");
+    s.push_message(MessageRole::User, "task");
+    s.push_message(MessageRole::Assistant, "a1");
+    s.rollback_turns(9);
+    assert_eq!(s.chat_messages().len(), 1);
+    assert!(matches!(
+        &s.chat_messages()[0],
+        ChatMessage::System { content, .. } if content == "sys"
+    ));
+}
+
+/// Value: protects=the Rollback op's `then` payload landing as a fresh user
+/// message after the trim — the throttle's task+ledger+contract rides there.
+/// fails_when=the payload is dropped or lands before the trim.
+/// why_new=the op executor is new.
+#[test]
+fn apply_history_op_rolls_back_then_injects() {
+    use crate::types::HistoryOp;
+    let mut s = make_session();
+    s.push_message(MessageRole::System, "sys");
+    s.push_message(MessageRole::User, "task");
+    s.push_message(MessageRole::Assistant, "a1");
+    s.apply_history_op(&HistoryOp::Rollback {
+        steps: usize::MAX,
+        then: Some("fresh start".to_string()),
+    });
+    assert_eq!(s.chat_messages().len(), 2);
+    assert!(matches!(
+        &s.chat_messages()[1],
+        ChatMessage::User { content, .. } if content == "fresh start"
+    ));
+}

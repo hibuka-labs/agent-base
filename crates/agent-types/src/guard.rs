@@ -44,6 +44,27 @@ pub enum GuardDecision {
     /// [`GuardCtx::silent_retries_in_round`] plus a kernel hard cap.
     /// Never returned for rounds whose text already reached the user.
     RetryTurn,
+
+    // ─── History control ──────────────────────────────────────
+    /// Rewrite the conversation history via [`HistoryOp`] — one shared
+    /// vocabulary for every history rewrite (rollback, future trim/compact).
+    /// The kernel executes the op mechanically and interprets nothing;
+    /// whatever record of past effects the continuation needs must ride in
+    /// the op's payload. Honoured like `Continue`: the turn ends normally
+    /// first.
+    HistoryControl(HistoryOp),
+}
+
+/// History rewrite operations — executed by the kernel via one shared path,
+/// authored by any caller (guards today, rotation/compaction later).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryOp {
+    /// Roll the conversation back by `steps` logical turns — one assistant
+    /// response plus its tool results is one step — then optionally append
+    /// `then` as a fresh user message. `steps` beyond the history empties it.
+    /// The system prompt is kept and the world is untouched: only the
+    /// model's view of the past changes.
+    Rollback { steps: usize, then: Option<String> },
 }
 
 /// Structural integrity facts about one assembled tool-call batch.
@@ -69,11 +90,32 @@ impl StreamIntegrity {
     }
 }
 
+/// One tool call as seen by the guard: the name plus a minimal args digest
+/// (the `command`/`path` string) — enough for read/write classification,
+/// nothing else rides along.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardToolCall {
+    pub name: String,
+    pub args_digest: String,
+}
+
 /// Guard context information — built by runtime, passed to guard.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardCtx {
     pub session_id: SessionId,
     pub turn_count: u32,
+    /// Model executing this run — gates that key on the model (e.g. "only
+    /// throttle on flash-tier models") read this.
+    #[serde(default)]
+    pub model: String,
+    /// Thinking tokens of this turn (0 when the provider reports none) —
+    /// the temperature gauge for spiral-shaped policies.
+    #[serde(default)]
+    pub thinking_tokens: u64,
+    /// This turn's assembled tool calls (name + args digest) — the
+    /// read/write classification input for history-control safety.
+    #[serde(default)]
+    pub turn_tool_calls: Vec<GuardToolCall>,
     pub user_input: String,
     pub model_response: String,
     pub finish_reason: FinishReason,

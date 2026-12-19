@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 // Re-export from agent-types (single source of truth).
-pub use agent_types::{GuardCtx, GuardDecision, StreamIntegrity};
+pub use agent_types::{GuardCtx, GuardDecision, GuardToolCall, HistoryOp, StreamIntegrity};
 
 use crate::engine::runtime::{NoticeHandle, ProviderHandle};
 
@@ -78,6 +78,9 @@ mod tests {
     async fn test_noop_guard_returns_complete() {
         let guard = NoopGuard;
         let ctx = GuardCtx {
+            model: String::new(),
+            thinking_tokens: 0,
+            turn_tool_calls: vec![],
             run_actions: vec![],
             session_id: SessionId {
                 id: 1,
@@ -116,6 +119,9 @@ mod tests {
 
         // reasoning-only → Fail
         let ctx = GuardCtx {
+            model: String::new(),
+            thinking_tokens: 0,
+            turn_tool_calls: vec![],
             session_id: SessionId::new(1),
             turn_count: 1,
             user_input: "test".to_string(),

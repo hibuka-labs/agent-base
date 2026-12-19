@@ -26,7 +26,7 @@ pub use error::{AgentError, AgentResult, ErrorKind};
 pub use finish_reason::FinishReason;
 pub use interaction::{AskAnswer, AskOption};
 
-pub use agent_types::{Notice, NoticeKind, RunState};
+pub use agent_types::{HistoryOp, Notice, NoticeKind, RunState};
 pub use events::{RuntimeEvent, UserEvent};
 pub use message::{
     ChatMessage, ConvertToLlmFn, ImageAttachment, ImageDetail, Message, MessageRole,

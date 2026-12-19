@@ -126,6 +126,11 @@ impl RuntimeCore {
             integrity: &integrity,
             has_visible_text: !full_text.is_empty(),
             has_thinking,
+            thinking_tokens: usage
+                .as_ref()
+                .and_then(|u| u.reasoning_tokens)
+                .map(u64::from)
+                .unwrap_or(thinking_bytes / 4),
             silent_retries_in_round,
             raw_tool_calls: &tool_calls,
         };
@@ -868,6 +873,37 @@ impl RuntimeCore {
                     )
                 })
                 .await;
+                Ok(TurnFlow::Continue)
+            }
+            GuardDecision::HistoryControl(op) => {
+                tracing::info!(
+                    session_id = turn_ctx.session_id.id,
+                    turn = turn_ctx.turn_count,
+                    ?op,
+                    "guard rewrote history"
+                );
+                self.fire_turn_end(TurnEndCtx {
+                    ttft_ms: metrics.ttft_ms,
+                    llm_duration_ms: metrics.llm_duration_ms,
+                    usage: metrics.usage,
+                    text_length: metrics.text_len,
+                    has_thinking: metrics.has_thinking,
+                    thinking_bytes: metrics.thinking_bytes,
+                    llm_calls: 1,
+                    ..TurnEndCtx::new(
+                        turn_ctx.session_id,
+                        turn_ctx.turn_count,
+                        turn_ctx.turn_start,
+                        turn_ctx.model,
+                        turn_ctx.user_input,
+                        RunOutcome::Continuing,
+                    )
+                })
+                .await;
+                self.with_session_mut(turn_ctx.session_id, |session| {
+                    session.apply_history_op(&op);
+                })
+                .await?;
                 Ok(TurnFlow::Continue)
             }
             GuardDecision::Continue { nudge } => {

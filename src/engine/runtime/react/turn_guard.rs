@@ -6,6 +6,39 @@ use crate::types::{FinishReason, RunOutcome, SessionId};
 
 use super::turn_end::TurnEndCtx;
 
+/// Parse the wire tool calls into guard-facing digests: name plus the
+/// `command`/`path` string — enough for read/write classification, nothing
+/// else rides along.
+pub(super) fn parse_tool_call_digests(
+    raw: &[serde_json::Value],
+) -> Vec<agent_types::GuardToolCall> {
+    raw.iter()
+        .filter_map(|tc| {
+            let f = tc.get("function")?;
+            let name = f.get("name")?.as_str()?.to_string();
+            let args = f.get("arguments");
+            let digest = match args {
+                Some(serde_json::Value::String(s)) => {
+                    serde_json::from_str::<serde_json::Value>(s).ok()
+                }
+                Some(other) => Some(other.clone()),
+                None => None,
+            }
+            .and_then(|a| {
+                a.get("command")
+                    .or_else(|| a.get("path"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.chars().take(200).collect::<String>())
+            })
+            .unwrap_or_default();
+            Some(agent_types::GuardToolCall {
+                name,
+                args_digest: digest,
+            })
+        })
+        .collect()
+}
+
 /// LLM turn metrics needed to fire turn-end callbacks in guard dispatch.
 pub(super) struct TurnMetrics<'a> {
     pub ttft_ms: u64,
@@ -36,6 +69,8 @@ pub(super) struct TurnCtx<'a> {
     pub has_visible_text: bool,
     /// The response carried thinking content.
     pub has_thinking: bool,
+    /// Thinking tokens of this turn (0 when the provider reports none).
+    pub thinking_tokens: u64,
     /// Silent retries already spent on the current logical round.
     pub silent_retries_in_round: u32,
     /// The turn's assembled tool calls, verbatim — the forensic payload of a
@@ -81,6 +116,9 @@ impl RuntimeCore {
         GuardCtx {
             session_id: turn_ctx.session_id.clone(),
             turn_count: turn_ctx.turn_count,
+            model: turn_ctx.model.to_string(),
+            thinking_tokens: turn_ctx.thinking_tokens,
+            turn_tool_calls: parse_tool_call_digests(turn_ctx.raw_tool_calls),
             user_input: turn_ctx.user_input.to_string(),
             model_response: model_response.to_string(),
             finish_reason: turn_ctx.finish_reason.clone(),
@@ -141,6 +179,7 @@ impl RuntimeCore {
 
 #[cfg(test)]
 mod tests {
+    use super::parse_tool_call_digests;
     use crate::engine::react_loop_guard::{GuardCtx, GuardDecision, ReactLoopGuard};
     use crate::types::{FinishReason, SessionId};
 
@@ -160,6 +199,26 @@ mod tests {
         async fn on_turn(&self, _ctx: &GuardCtx) -> GuardDecision {
             self.decision.clone()
         }
+    }
+
+    /// Value: protects=the guard-facing tool digest (read/write safety
+    /// classification input): name plus the command/path string only.
+    /// fails_when=the digest loses the command text or leaks full args.
+    /// why_new=the digest helper is new.
+    #[test]
+    fn tool_call_digest_carries_name_and_command() {
+        let raw: Vec<serde_json::Value> = serde_json::from_value(serde_json::json!([
+            {"function": {"name": "execute_command", "arguments": "{\"command\": \"grep foo\"}"}},
+            {"function": {"name": "read_file", "arguments": {"path": "/x"}}},
+            {"function": {"name": "no_args", "arguments": {}}}
+        ]))
+        .unwrap();
+        let digests = parse_tool_call_digests(&raw);
+        assert_eq!(digests.len(), 3);
+        assert_eq!(digests[0].name, "execute_command");
+        assert_eq!(digests[0].args_digest, "grep foo");
+        assert_eq!(digests[1].args_digest, "/x");
+        assert_eq!(digests[2].args_digest, "");
     }
 
     #[test]
@@ -190,6 +249,9 @@ mod tests {
     #[test]
     fn test_guard_ctx_debug() {
         let ctx = GuardCtx {
+            model: String::new(),
+            thinking_tokens: 0,
+            turn_tool_calls: vec![],
             run_actions: vec![],
             session_id: SessionId::new(1),
             turn_count: 1,
@@ -224,6 +286,9 @@ mod tests {
     #[test]
     fn test_guard_ctx_scene_flags() {
         let ctx = GuardCtx {
+            model: String::new(),
+            thinking_tokens: 0,
+            turn_tool_calls: vec![],
             run_actions: vec![],
             session_id: SessionId::new(1),
             turn_count: 1,
@@ -262,6 +327,9 @@ mod tests {
         });
 
         let ctx = GuardCtx {
+            model: String::new(),
+            thinking_tokens: 0,
+            turn_tool_calls: vec![],
             run_actions: vec![],
             session_id: SessionId::new(1),
             turn_count: 1,
