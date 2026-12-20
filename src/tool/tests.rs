@@ -840,10 +840,10 @@ fn hidden_tools_never_reach_definitions() {
 fn deferred_definitions_carry_purpose_too() {
     let mut r = ToolRegistry::default();
     r.set_purpose_policy(PurposePolicy::new(&[], &[], &["read_file"], true));
-    r.register(SchemaTool("tool_register", object_schema()));
+    r.register(SchemaTool("ToolRegister", object_schema()));
 
     let def = r
-        .defer("tool_register")
+        .defer("ToolRegister")
         .expect("registered, so a definition comes back");
     assert!(
         def["function"]["parameters"]["properties"]["purpose"].is_object(),
@@ -868,7 +868,7 @@ fn an_unopened_deferred_tool_refuses_the_call_with_the_reopen_narrative() {
         .gate_call("late")
         .expect_err("an unopened deferred tool must refuse");
     let msg = format!("{err:?}");
-    assert!(msg.contains("tool_search"), "naming the way back: {msg}");
+    assert!(msg.contains("ToolSearch"), "naming the way back: {msg}");
     assert!(
         msg.contains("still available"),
         "and the reassurance: {msg}"
@@ -900,7 +900,7 @@ fn a_retired_name_fails_naming_its_replacement() {
         .expect_err("a retired name must refuse");
     let msg = format!("{err:?}");
     assert!(msg.contains("was renamed to `new_name`"), "{msg}");
-    assert!(msg.contains("tool_search"), "the way back is named: {msg}");
+    assert!(msg.contains("ToolSearch"), "the way back is named: {msg}");
 }
 
 /// protects: the cache discipline (tool-adjustment-design §4.4) — the wire

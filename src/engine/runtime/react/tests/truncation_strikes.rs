@@ -11,7 +11,7 @@ async fn truncation_circuit_breaker_redirects_then_hard_stops() {
                 "delta": {
                     "tool_calls": [{
                         "id": "t1",
-                        "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
+                        "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
                     }]
                 }
             })),
@@ -23,7 +23,7 @@ async fn truncation_circuit_breaker_redirects_then_hard_stops() {
                 "delta": {
                     "tool_calls": [{
                         "id": "t2",
-                        "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
+                        "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
                     }]
                 }
             })),
@@ -35,7 +35,7 @@ async fn truncation_circuit_breaker_redirects_then_hard_stops() {
                 "delta": {
                     "tool_calls": [{
                         "id": "t3",
-                        "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
+                        "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
                     }]
                 }
             })),
@@ -47,7 +47,7 @@ async fn truncation_circuit_breaker_redirects_then_hard_stops() {
                 "delta": {
                     "tool_calls": [{
                         "id": "t4",
-                        "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
+                        "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
                     }]
                 }
             })),
@@ -59,7 +59,7 @@ async fn truncation_circuit_breaker_redirects_then_hard_stops() {
                 "delta": {
                     "tool_calls": [{
                         "id": "t5",
-                        "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
+                        "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
                     }]
                 }
             })),
@@ -119,7 +119,7 @@ async fn truncation_strikes_reset_on_successful_tool_call() {
                 "delta": {
                     "tool_calls": [{
                         "id": "bad1",
-                        "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
+                        "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"x\",\"message\":\"tru" }
                     }]
                 }
             })),
@@ -131,7 +131,7 @@ async fn truncation_strikes_reset_on_successful_tool_call() {
                 "delta": {
                     "tool_calls": [{
                         "id": "good1",
-                        "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"y\",\"message\":\"hello\"}" }
+                        "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"y\",\"message\":\"hello\"}" }
                     }]
                 }
             })),
@@ -143,7 +143,7 @@ async fn truncation_strikes_reset_on_successful_tool_call() {
                 "delta": {
                     "tool_calls": [{
                         "id": "bad2",
-                        "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"z\",\"message\":\"tru" }
+                        "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"z\",\"message\":\"tru" }
                     }]
                 }
             })),
@@ -200,7 +200,7 @@ async fn empty_args_counted_as_truncation_strike() {
                 "delta": {
                     "tool_calls": [{
                         "id": "e1",
-                        "function": { "name": "spawn_agent", "arguments": "" }
+                        "function": { "name": "SpawnAgent", "arguments": "" }
                     }]
                 }
             })),
@@ -214,7 +214,7 @@ async fn empty_args_counted_as_truncation_strike() {
                 "delta": {
                     "tool_calls": [{
                         "id": "e2",
-                        "function": { "name": "spawn_agent", "arguments": "" }
+                        "function": { "name": "SpawnAgent", "arguments": "" }
                     }]
                 }
             })),
@@ -228,7 +228,7 @@ async fn empty_args_counted_as_truncation_strike() {
                 "delta": {
                     "tool_calls": [{
                         "id": "e3",
-                        "function": { "name": "spawn_agent", "arguments": "" }
+                        "function": { "name": "SpawnAgent", "arguments": "" }
                     }]
                 }
             })),

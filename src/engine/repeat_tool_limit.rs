@@ -46,7 +46,7 @@ impl Default for RepeatToolLimitConfig {
 /// Break poll loops — repeated identical tool calls — hard.
 ///
 /// Session 20260914_50cf809d: a root spawned two sub-agents, then polled
-/// `list_agents` 124 times over 15 minutes (57% of wall clock, interleaved
+/// `ListAgents` 124 times over 15 minutes (57% of wall clock, interleaved
 /// with real work) instead of ending its turn to receive the pushed reports.
 /// The system prompt forbade polling; the model did it anyway, and no
 /// mechanism stopped it. This middleware is that mechanism.
@@ -203,14 +203,14 @@ mod tests {
             call(
                 &mw,
                 1,
-                vec![("list_agents", "{}"), ("read_file", r#"{"path":"a.rs"}"#)],
+                vec![("ListAgents", "{}"), ("read_file", r#"{"path":"a.rs"}"#)],
             )
             .await;
         }
         // 5th identical list_agents → nudge.
         let mut c = ctx(
             1,
-            vec![("list_agents", "{}"), ("read_file", r#"{"path":"b.rs"}"#)],
+            vec![("ListAgents", "{}"), ("read_file", r#"{"path":"b.rs"}"#)],
         );
         mw.on_post_llm(&mut c).await.unwrap();
         assert!(c.follow_up_message.is_some(), "5th identical call nudges");
@@ -225,7 +225,7 @@ mod tests {
         let mw = mw();
         let mut fired = 0;
         for _ in 0..8 {
-            let mut c = ctx(1, vec![("list_agents", "{}")]);
+            let mut c = ctx(1, vec![("ListAgents", "{}")]);
             mw.on_post_llm(&mut c).await.unwrap();
             if c.follow_up_message.is_some() {
                 fired += 1;
@@ -238,11 +238,11 @@ mod tests {
     async fn blocks_at_threshold_and_discards_pending_calls() {
         let mw = mw();
         for _ in 0..9 {
-            call(&mw, 1, vec![("list_agents", "{}")]).await;
+            call(&mw, 1, vec![("ListAgents", "{}")]).await;
         }
         let mut c = ctx(
             1,
-            vec![("list_agents", "{}"), ("read_file", r#"{"path":"x"}"#)],
+            vec![("ListAgents", "{}"), ("read_file", r#"{"path":"x"}"#)],
         );
         mw.on_post_llm(&mut c).await.unwrap();
         assert!(c.actions().is_empty(), "pending calls discarded");
@@ -369,7 +369,7 @@ mod tests {
     async fn on_user_message_resets_counts() {
         let mw = mw();
         for _ in 0..4 {
-            call(&mw, 1, vec![("list_agents", "{}")]).await;
+            call(&mw, 1, vec![("ListAgents", "{}")]).await;
         }
         mw.on_user_message(&mut UserMessageCtx {
             session_id: SessionId::new(1),
@@ -379,7 +379,7 @@ mod tests {
         .unwrap();
         // Fresh run: 4 more calls are below the threshold again.
         for _ in 0..4 {
-            let mut c = ctx(1, vec![("list_agents", "{}")]);
+            let mut c = ctx(1, vec![("ListAgents", "{}")]);
             mw.on_post_llm(&mut c).await.unwrap();
             assert!(c.follow_up_message.is_none(), "counts must reset per run");
         }
@@ -389,9 +389,9 @@ mod tests {
     async fn sessions_are_isolated() {
         let mw = mw();
         for _ in 0..4 {
-            call(&mw, 1, vec![("list_agents", "{}")]).await;
+            call(&mw, 1, vec![("ListAgents", "{}")]).await;
         }
-        let mut other = ctx(2, vec![("list_agents", "{}")]);
+        let mut other = ctx(2, vec![("ListAgents", "{}")]);
         mw.on_post_llm(&mut other).await.unwrap();
         assert!(
             other.follow_up_message.is_none(),

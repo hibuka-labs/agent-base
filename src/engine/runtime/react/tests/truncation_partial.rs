@@ -15,17 +15,17 @@ async fn partial_execution_valid_calls_execute_invalid_get_guidance() {
                         {
                             "index": 0,
                             "id": "call_1",
-                            "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"a\",\"message\":\"first\"}" }
+                            "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"a\",\"message\":\"first\"}" }
                         },
                         {
                             "index": 1,
                             "id": "call_2",
-                            "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"b\",\"message\":\"tru" }
+                            "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"b\",\"message\":\"tru" }
                         },
                         {
                             "index": 2,
                             "id": "call_3",
-                            "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"c\",\"message\":\"third\"}" }
+                            "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"c\",\"message\":\"third\"}" }
                         }
                     ]
                 }
@@ -102,9 +102,9 @@ async fn partial_execution_all_valid_no_guard() {
             StreamChunk::ToolCall(serde_json::json!({
                 "delta": {
                     "tool_calls": [
-                        { "index": 0, "id": "c1", "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"a\",\"message\":\"first\"}" } },
-                        { "index": 1, "id": "c2", "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"b\",\"message\":\"second\"}" } },
-                        { "index": 2, "id": "c3", "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"c\",\"message\":\"third\"}" } }
+                        { "index": 0, "id": "c1", "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"a\",\"message\":\"first\"}" } },
+                        { "index": 1, "id": "c2", "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"b\",\"message\":\"second\"}" } },
+                        { "index": 2, "id": "c3", "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"c\",\"message\":\"third\"}" } }
                     ]
                 }
             })),
@@ -181,9 +181,9 @@ async fn partial_execution_mixed_truncation_and_empty_required() {
             StreamChunk::ToolCall(serde_json::json!({
                 "delta": {
                     "tool_calls": [
-                        { "index": 0, "id": "c_trunc", "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"x\"," } },
-                        { "index": 1, "id": "c_empty", "function": { "name": "spawn_agent", "arguments": "{}" } },
-                        { "index": 2, "id": "c_ok",    "function": { "name": "spawn_agent", "arguments": "{\"task_name\":\"z\",\"message\":\"ok\"}" } }
+                        { "index": 0, "id": "c_trunc", "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"x\"," } },
+                        { "index": 1, "id": "c_empty", "function": { "name": "SpawnAgent", "arguments": "{}" } },
+                        { "index": 2, "id": "c_ok",    "function": { "name": "SpawnAgent", "arguments": "{\"task_name\":\"z\",\"message\":\"ok\"}" } }
                     ]
                 }
             })),

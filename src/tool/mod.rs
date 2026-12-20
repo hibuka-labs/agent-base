@@ -31,7 +31,7 @@ pub use tool_search::ToolSearch;
 
 /// The pre-rename name of [`ToolSearch`].
 ///
-/// `activate_tool` opened one tool per call; `tool_search` opens a group. The
+/// `activate_tool` opened one tool per call; `ToolSearch` opens a group. The
 /// old name stays as an alias so a crate that re-exports it (`phi-agent` 0.26.x
 /// does, from `agent_base`) keeps compiling against this minor — a rename
 /// inside one minor must not break a published downstream.
@@ -550,7 +550,7 @@ impl ToolRegistry {
         {
             return Err(crate::types::AgentError::ToolBlocked(format!(
                 "`{name}` was renamed to `{new_name}` — call `{new_name}` instead \
-                 (load it with `tool_search` first if it is not on your list)."
+                 (load it with `ToolSearch` first if it is not on your list)."
             )));
         }
         let Some(activation) = &self.activation else {
@@ -562,7 +562,7 @@ impl ToolRegistry {
         if tool.exposure() == ToolExposure::Deferred && !activation.is_active(name) {
             return Err(crate::types::AgentError::ToolBlocked(format!(
                 "`{name}` is named in the roster but not mounted — open it first with \
-                 `tool_search`. It is still available: the face resets at a window \
+                 `ToolSearch`. It is still available: the face resets at a window \
                  rotation and idle tools drop back to the roster, and reopening is cheap."
             )));
         }

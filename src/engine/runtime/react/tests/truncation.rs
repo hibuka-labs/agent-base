@@ -93,7 +93,7 @@ async fn truncation_guard_blocks_tool_calls_on_finish_tool_calls_mimo() {
                     "tool_calls": [{
                         "id": "call_trunc_1",
                         "function": {
-                            "name": "spawn_agent",
+                            "name": "SpawnAgent",
                             "arguments": "{\"agent_path\": "
                         }
                     }]
@@ -178,7 +178,7 @@ async fn truncation_guard_salvages_call_from_leaked_text_markup() {
     // markup carrying the full parameter values. The guard must harvest the
     // leaked copy (name match + schema-valid) and EXECUTE it, not burn a
     // re-issue strike — the re-issue truncated again on the real session.
-    let leaked = "我来派一个子代理。<tool_call><function=spawn_agent>\
+    let leaked = "我来派一个子代理。<tool_call><function=SpawnAgent>\
 <parameter=task_name>research<parameter=message>只读调研 codex，不改文件。";
     let runtime = AgentBuilder::new(Arc::new(ScriptedProvider::new(vec![
         vec![
@@ -188,7 +188,7 @@ async fn truncation_guard_salvages_call_from_leaked_text_markup() {
                     "tool_calls": [{
                         "id": "call_leak_1",
                         "function": {
-                            "name": "spawn_agent",
+                            "name": "SpawnAgent",
                             "arguments": "{\"task_name\":\"res"
                         }
                     }]
@@ -274,7 +274,7 @@ async fn salvage_rejects_leak_missing_required_field() {
     // A leak that omits a schema-required field must NOT be salvaged: executing
     // it would fail typed parsing (ToolArgsInvalid — the death-spiral trigger).
     // The call stays on the re-issue path instead.
-    let leaked = "<tool_call><function=spawn_agent><parameter=task_name>research</tool_call>";
+    let leaked = "<tool_call><function=SpawnAgent><parameter=task_name>research</tool_call>";
     let runtime = AgentBuilder::new(Arc::new(ScriptedProvider::new(vec![
         vec![
             StreamChunk::Text(leaked.to_string()),
@@ -283,7 +283,7 @@ async fn salvage_rejects_leak_missing_required_field() {
                     "tool_calls": [{
                         "id": "call_leak_2",
                         "function": {
-                            "name": "spawn_agent",
+                            "name": "SpawnAgent",
                             "arguments": "{\"task_name\":\"res"
                         }
                     }]
@@ -377,7 +377,7 @@ async fn truncation_guard_recognizes_wrapper_echo() {
                     "tool_calls": [{
                         "id": "call_echo",
                         "function": {
-                            "name": "send_message",
+                            "name": "SendMessage",
                             "arguments": wrapper
                         }
                     }]
@@ -446,13 +446,13 @@ async fn truncation_guard_recognizes_wrapper_echo() {
     );
 }
 
-/// Minimal tool whose schema has no required fields — mirrors `list_agents`.
+/// Minimal tool whose schema has no required fields — mirrors `ListAgents`.
 struct NoArgTool;
 
 #[async_trait]
 impl Tool for NoArgTool {
     fn name(&self) -> &'static str {
-        "list_agents"
+        "ListAgents"
     }
 
     fn description(&self) -> &'static str {
@@ -485,7 +485,7 @@ async fn truncation_guard_blocks_empty_args_for_required_field_tool() {
                             "index": 0,
                             "id": "call_real",
                             "function": {
-                                "name": "spawn_agent",
+                                "name": "SpawnAgent",
                                 "arguments": "{\"task_name\":\"foo\",\"message\":\"do stuff\"}"
                             }
                         },
@@ -493,7 +493,7 @@ async fn truncation_guard_blocks_empty_args_for_required_field_tool() {
                             "index": 1,
                             "id": "call_empty",
                             "function": {
-                                "name": "spawn_agent",
+                                "name": "SpawnAgent",
                                 "arguments": "{}"
                             }
                         }
@@ -586,7 +586,7 @@ async fn truncation_guard_reissues_args_missing_required_field() {
                         "index": 0,
                         "id": "call_missing_task",
                         "function": {
-                            "name": "spawn_agent",
+                            "name": "SpawnAgent",
                             "arguments": "{\"task_name\":\"mod-agent\"}"
                         }
                     }]
@@ -662,7 +662,7 @@ async fn truncation_guard_reissues_args_missing_required_field() {
 
 #[tokio::test]
 async fn no_arg_tool_with_empty_object_args_executes_normally() {
-    // A tool with no required fields (like `list_agents`) legitimately receives
+    // A tool with no required fields (like `ListAgents`) legitimately receives
     // `{}` as arguments. The case 4 guard must NOT fire — the tool should
     // execute normally.
     let runtime = AgentBuilder::new(Arc::new(ScriptedProvider::new(vec![
@@ -674,7 +674,7 @@ async fn no_arg_tool_with_empty_object_args_executes_normally() {
                         "index": 0,
                         "id": "call_list",
                         "function": {
-                            "name": "list_agents",
+                            "name": "ListAgents",
                             "arguments": "{}"
                         }
                     }]
@@ -791,7 +791,7 @@ async fn invalid_args_handler_can_reissue_with_custom_message() {
                         "index": 0,
                         "id": "call_missing",
                         "function": {
-                            "name": "spawn_agent",
+                            "name": "SpawnAgent",
                             "arguments": "{\"task_name\":\"mod-agent\"}"
                         }
                     }]
@@ -853,7 +853,7 @@ async fn invalid_args_handler_can_stop_the_run() {
                     "index": 0,
                     "id": "call_missing",
                     "function": {
-                        "name": "spawn_agent",
+                        "name": "SpawnAgent",
                         "arguments": "{\"task_name\":\"mod-agent\"}"
                     }
                 }]

@@ -269,7 +269,7 @@ async fn process_stream_emits_throttled_tool_call_drafts() {
         // Fresh slot + name → one draft.
         Ok(StreamChunk::ToolCall(serde_json::json!({
             "delta": { "tool_calls": [
-                { "index": 0, "id": "call_1", "function": { "name": "spawn_agent", "arguments": args_400 } }
+                { "index": 0, "id": "call_1", "function": { "name": "SpawnAgent", "arguments": args_400 } }
             ] }
         }))),
         // +200 chars → crosses the 512 bucket → one draft.
@@ -329,8 +329,8 @@ async fn process_stream_emits_throttled_tool_call_drafts() {
     assert_eq!(
         drafts,
         vec![
-            (0, "spawn_agent".to_string(), 400, 1),
-            (0, "spawn_agent".to_string(), 600, 1),
+            (0, "SpawnAgent".to_string(), 400, 1),
+            (0, "SpawnAgent".to_string(), 600, 1),
             (1, "shell".to_string(), 2, 2),
         ]
     );

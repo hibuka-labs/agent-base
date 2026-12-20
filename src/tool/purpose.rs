@@ -329,13 +329,13 @@ mod tests {
 
     /// protects: an untyped (empty) parameter schema is object-shaped —
     /// tool arguments always arrive as an object, so a no-arg required tool
-    /// still declares purpose. fails_when: `close_agent`-shaped tools lose
+    /// still declares purpose. fails_when: `CloseAgent`-shaped tools lose
     /// their purpose requirement.
     #[test]
     fn an_empty_schema_still_gains_purpose() {
         let policy = required_policy();
         let mut schema = serde_json::json!({});
-        policy.inject("close_agent", &mut schema);
+        policy.inject("CloseAgent", &mut schema);
         assert_eq!(schema["properties"]["purpose"], purpose_schema_property());
         assert_eq!(schema["required"], serde_json::json!(["purpose"]));
     }

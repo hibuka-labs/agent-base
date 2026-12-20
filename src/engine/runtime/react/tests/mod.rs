@@ -201,13 +201,13 @@ impl LlmProvider for ScriptedProvider {
     }
 }
 
-/// Minimal tool whose schema declares required fields — mirrors `spawn_agent`.
+/// Minimal tool whose schema declares required fields — mirrors `SpawnAgent`.
 struct SpawnLikeTool;
 
 #[async_trait]
 impl Tool for SpawnLikeTool {
     fn name(&self) -> &'static str {
-        "spawn_agent"
+        "SpawnAgent"
     }
 
     fn description(&self) -> &'static str {

@@ -8,7 +8,7 @@
 //! content text channel leaks the chat template's call markup:
 //!
 //! ```text
-//! ...<tool_call><function=spawn_agent><parameter=fork_turns>none<parameter=task>只读调研…
+//! ...<tool_call><function=SpawnAgent><parameter=fork_turns>none<parameter=task>只读调研…
 //! ```
 //!
 //! The leaked markup is often more complete than the truncated native
@@ -291,11 +291,11 @@ mod tests {
         // the task value was cut off mid-sentence by the server — it must still
         // be salvaged (the content is already 95% usable).
         let text = "参数流被截断了，我改为逐个发起、缩短任务描述。<tool_call>\
-<function=spawn_agent><parameter=fork_turns>none<parameter=task>只读调研，不改文件。\
+<function=SpawnAgent><parameter=fork_turns>none<parameter=task>只读调研，不改文件。\
 分析 /Users/kangzengchen/source/buka/demo/codex。产出中文结构化报告，";
         let calls = harvest(text);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].name, "spawn_agent");
+        assert_eq!(calls[0].name, "SpawnAgent");
         assert_eq!(calls[0].params[0], ("fork_turns".into(), "none".into()));
         assert_eq!(
             calls[0].params[1].1,
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn value_stops_at_closing_tag_and_prose_after_is_ignored() {
-        let text = "前言<tool_call><function=spawn_agent><parameter=task_name>r1\
+        let text = "前言<tool_call><function=SpawnAgent><parameter=task_name>r1\
 </tool_call>后记文字不属于参数。";
         let calls = harvest(text);
         assert_eq!(calls.len(), 1);
@@ -371,7 +371,7 @@ mod tests {
             "required": ["task_name", "message"]
         });
         let call = HarvestedCall {
-            name: "spawn_agent".into(),
+            name: "SpawnAgent".into(),
             params: vec![("task_name".into(), "research".into())],
         };
         assert!(build_arguments(&call, Some(&schema)).is_none());
@@ -381,7 +381,7 @@ mod tests {
     fn truncated_parameter_header_keeps_earlier_params() {
         // The text is cut off at `<parameter=tas`: the earlier parameters must
         // be preserved.
-        let text = "<tool_call><function=spawn_agent><parameter=fork_turns>none<parameter=tas";
+        let text = "<tool_call><function=SpawnAgent><parameter=fork_turns>none<parameter=tas";
         let calls = harvest(text);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].params.len(), 1);
@@ -407,7 +407,7 @@ mid<tool_call><function=a_tool><parameter=x>2</tool_call>";
         // Parameter header truncated with no parameters at all → the
         // empty-parameter block is still returned; the caller validates it
         // against the schema
-        let calls = harvest("<tool_call><function=spawn_agent>");
+        let calls = harvest("<tool_call><function=SpawnAgent>");
         assert_eq!(calls.len(), 1);
         assert!(calls[0].params.is_empty());
     }
@@ -421,11 +421,11 @@ mid<tool_call><function=a_tool><parameter=x>2</tool_call>";
     #[test]
     fn trailing_markup_closers_stripped_from_values() {
         let text = format!(
-            "{OPEN}<function=spawn_agent><parameter=task_name>interpret-phi-tui\u{3c}/parameter>\u{3c}/function>"
+            "{OPEN}<function=SpawnAgent><parameter=task_name>interpret-phi-tui\u{3c}/parameter>\u{3c}/function>"
         );
         let calls = harvest(&text);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].name, "spawn_agent");
+        assert_eq!(calls[0].name, "SpawnAgent");
         assert_eq!(calls[0].params[0].1, "interpret-phi-tui");
     }
 

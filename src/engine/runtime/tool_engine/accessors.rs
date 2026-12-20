@@ -67,7 +67,7 @@ impl ToolEngine {
     /// parameter?
     ///
     /// Used by the react truncation guard to tell a *legitimate* empty-arguments
-    /// call (`{}` for a no-arg tool such as `list_agents`) apart from a
+    /// call (`{}` for a no-arg tool such as `ListAgents`) apart from a
     /// *degenerate* one: an empty `spawn_agent {}` the model echoed back from
     /// sanitized history. A call to a required-field tool with `{}` args can
     /// never succeed, so the guard re-issues it instead of letting it fall

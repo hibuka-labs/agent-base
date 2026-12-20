@@ -1,4 +1,4 @@
-//! `tool_search`: the model opens a tool that was named in the roster but not
+//! `ToolSearch`: the model opens a tool that was named in the roster but not
 //! mounted.
 //!
 //! One call to open, and it stays open for the session (see [`ToolActivation`]).
@@ -94,7 +94,7 @@ impl ToolSearch {
 #[async_trait]
 impl Tool for ToolSearch {
     fn name(&self) -> &'static str {
-        "tool_search"
+        "ToolSearch"
     }
 
     fn description(&self) -> &'static str {
@@ -364,7 +364,7 @@ mod tests {
     /// factory inside build, a plugin, a product's late mount) — the opener
     /// must serve them from the registry's shared catalog instead of answering
     /// "not mountable"; fails_when=a late-registered deferred tool cannot be
-    /// opened. why_new=session 20261121_f984398e: `close_agent` came back
+    /// opened. why_new=session 20261121_f984398e: `CloseAgent` came back
     /// "not mountable" because its tool registered after the candidates were
     /// built. seam=registry catalog -> opener; no_claim=about which tools
     /// should be late.
@@ -373,13 +373,13 @@ mod tests {
         let (tool, activation) = registry_free_tool();
         let catalog: Arc<std::sync::RwLock<HashMap<String, Value>>> = Default::default();
         catalog.write().unwrap().insert(
-            "close_agent".to_string(),
-            json!({"name": "close_agent", "description": "Close a sub-agent."}),
+            "CloseAgent".to_string(),
+            json!({"name": "CloseAgent", "description": "Close a sub-agent."}),
         );
         tool.set_deferred_defs(catalog);
-        let out = call(&tool, json!({"name": "close_agent"})).await;
+        let out = call(&tool, json!({"name": "CloseAgent"})).await;
         assert!(
-            activation.is_active("close_agent"),
+            activation.is_active("CloseAgent"),
             "opening must stick for the session: {out}"
         );
         assert!(out.contains("mounted"), "{out}");
@@ -413,17 +413,17 @@ mod tests {
         let (tool, activation) = registry_free_tool();
         let catalog: Arc<std::sync::RwLock<HashMap<String, Value>>> = Default::default();
         catalog.write().unwrap().insert(
-            "close_agent".to_string(),
-            json!({"name": "close_agent", "description": "Close a sub-agent."}),
+            "CloseAgent".to_string(),
+            json!({"name": "CloseAgent", "description": "Close a sub-agent."}),
         );
         tool.set_deferred_defs(catalog);
-        let out = call(&tool, json!({"names": ["browser_navigate", "close_agent"]})).await;
+        let out = call(&tool, json!({"names": ["browser_navigate", "CloseAgent"]})).await;
         assert!(
             activation.is_active("browser_navigate"),
             "first name mounts: {out}"
         );
         assert!(
-            activation.is_active("close_agent"),
+            activation.is_active("CloseAgent"),
             "second name mounts: {out}"
         );
         assert!(
@@ -443,7 +443,7 @@ mod tests {
         let (tool, _activation) = registry_free_tool();
         let err = tool
             .call(
-                &json!({"name": "browser_navigate", "names": ["close_agent"]}),
+                &json!({"name": "browser_navigate", "names": ["CloseAgent"]}),
                 &test_context(),
             )
             .await;

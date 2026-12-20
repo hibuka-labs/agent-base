@@ -8,7 +8,7 @@
 //! reports the family's own advice as churn.
 //!
 //! Session 20261215_3d9aeaf5 is the live anatomy: after a window rotation the
-//! agent called `view_image` on the same path twice, each call returned the same
+//! agent called `ViewImage` on the same path twice, each call returned the same
 //! metadata line, and the second was flagged `churn: view_image spun 2×` —
 //! while the actual fault was the proxy dropping the picture (every call brought
 //! the same nothing). The false positive is the one this test closes.

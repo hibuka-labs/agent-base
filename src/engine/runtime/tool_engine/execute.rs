@@ -72,7 +72,7 @@ impl ToolEngine {
         );
         // Take an owned handle and **drop the registry lock before the call**.
         // A tool that registers another tool from inside `call` (e.g. phimint's
-        // `tool_register` mounting a script tool) needs `registry.write()`, and a read
+        // `ToolRegister` mounting a script tool) needs `registry.write()`, and a read
         // lock held across the call deadlocks that write forever — observed as a
         // bogus `[Tool Timeout]` after the mount had already saved its entry
         // (acceptance session 20261018_29e1e182).

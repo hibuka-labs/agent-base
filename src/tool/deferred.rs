@@ -29,7 +29,7 @@ impl DeferredTool {
     }
 
     /// The wrapped tool, for a caller that needs the real one (the roster and
-    /// `tool_search`'s candidates are both rendered from it).
+    /// `ToolSearch`'s candidates are both rendered from it).
     pub fn inner(&self) -> Arc<dyn Tool> {
         Arc::clone(&self.inner)
     }
@@ -191,7 +191,7 @@ mod tests {
         );
     }
 
-    /// Value: protects=what `tool_search` hands back — it renders from the
+    /// Value: protects=what `ToolSearch` hands back — it renders from the
     /// wrapper, so the wrapper must reach the inner tool's real definition or
     /// the model gets a blank schema and calls blind; fails_when=the rendered
     /// definition loses the inner's arguments. why_new=the wrapper is new.

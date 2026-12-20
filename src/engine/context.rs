@@ -462,7 +462,7 @@ mod tests {
         let text_only = ChatMessage::tool("tc1", "done");
         let with_image = ChatMessage::Tool {
             tool_call_id: "tc1".into(),
-            name: Some("view_image".into()),
+            name: Some("ViewImage".into()),
             content: "done".into(),
             images: vec![ImageAttachment::Base64 {
                 data: png,

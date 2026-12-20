@@ -355,7 +355,7 @@ impl RuntimeCore {
             // Respects ToolExposure: Direct always visible, Deferred conditional, Hidden never.
             //
             // `current_tools` is the session's openings, so a tool the model
-            // mounted with `tool_search` is on this request without asking
+            // mounted with `ToolSearch` is on this request without asking
             // again — that is what makes opening cost one turn and not one per
             // use.
             let activation_ctx = crate::tool::ActivationContext {

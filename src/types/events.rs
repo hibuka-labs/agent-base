@@ -74,7 +74,7 @@ pub enum RuntimeEvent {
     ///
     /// Tool-call arguments arrive as fragments and are only materialized into
     /// a [`RuntimeEvent::ActionStarted`] once the whole turn's stream is
-    /// drained — multi-KB arguments (a `spawn_agent` task brief) are invisible
+    /// drained — multi-KB arguments (a `SpawnAgent` task brief) are invisible
     /// to every consumer until then. This event makes that window observable:
     /// coarse progress on the call being drafted (`index`), enough for a UI to
     /// say "writing tool calls" instead of looking hung. It carries no
@@ -414,7 +414,7 @@ mod tests {
             RuntimeEvent::ActionDraft {
                 session_id: sid(11),
                 index: 0,
-                name: "spawn_agent".into(),
+                name: "SpawnAgent".into(),
                 args_len: 512,
                 count: 1,
                 agent_id: Some("a".into()),
@@ -503,7 +503,7 @@ mod tests {
             RuntimeEvent::ActionDraft {
                 session_id: sid(11),
                 index: 0,
-                name: "spawn_agent".into(),
+                name: "SpawnAgent".into(),
                 args_len: 512,
                 count: 1,
                 agent_id: None,
@@ -557,7 +557,7 @@ mod tests {
         let ev = RuntimeEvent::ActionDraft {
             session_id: sid(3),
             index: 2,
-            name: "spawn_agent".into(),
+            name: "SpawnAgent".into(),
             args_len: 640,
             count: 4,
             agent_id: None,
@@ -584,7 +584,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(index, 2);
-                assert_eq!(name, "spawn_agent");
+                assert_eq!(name, "SpawnAgent");
                 assert_eq!(args_len, 640);
                 assert_eq!(count, 4);
             }

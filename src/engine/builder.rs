@@ -701,7 +701,7 @@ mod tests {
     }
 
     /// Value: protects=the one hand-off that makes opening a tool worth a turn —
-    /// the set `tool_search` writes to must be the set the engine reads from,
+    /// the set `ToolSearch` writes to must be the set the engine reads from,
     /// or every open lands somewhere nobody looks and the roster silently does
     /// nothing. fails_when=the builder keeps its own set instead of the one it
     /// was handed. why_new=the field is new. seam=AgentBuilder -> RuntimeCore;

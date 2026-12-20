@@ -5,7 +5,7 @@
 //! gateway's limit (the HTTP 413 cure — see [`apply_image_budget`]).
 //!
 //! One source of truth for "is this bytes stream a picture, how big is it,
-//! and does it fit the wire": the `view_image` tool sniffs and labels with
+//! and does it fit the wire": the `ViewImage` tool sniffs and labels with
 //! it, and the engine budgets and shrinks with it. Numbers live here as
 //! named constants so a product can argue with them in one place.
 
@@ -407,7 +407,7 @@ mod tests {
     }
 
     /// protects: dimensions come from the image header without a pixel
-    /// decode (the metadata face of `view_image`). fails_when: a corrupt
+    /// decode (the metadata face of `ViewImage`). fails_when: a corrupt
     /// header yields a made-up size. no_claim: pixel fidelity.
     #[test]
     fn header_dimensions_read_png_and_jpeg_headers() {

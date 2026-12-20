@@ -16,7 +16,7 @@ use crate::types::{AgentResult, RuntimeEvent, UpdatePlanArgs};
 /// - Broadcasts a [`RuntimeEvent::PlanUpdated`] event for UI rendering.
 /// - Returns a short summary — it does NOT store, execute, or drive the plan.
 ///
-/// This is a **display-only** protocol, inspired by Codex's `update_plan`.
+/// This is a **display-only** protocol, inspired by Codex's `UpdatePlan`.
 pub struct UpdatePlanTool {
     last_objective: Mutex<Option<String>>,
     custom_description: Option<&'static str>,
@@ -114,7 +114,7 @@ impl Default for UpdatePlanTool {
 #[async_trait]
 impl Tool for UpdatePlanTool {
     fn name(&self) -> &'static str {
-        "update_plan"
+        "UpdatePlan"
     }
 
     fn description(&self) -> &'static str {
@@ -123,7 +123,7 @@ impl Tool for UpdatePlanTool {
             This is a presentation-only protocol: it shows the user what you intend to do and \
             updates step statuses as you work. It does not store or execute anything.\n\n\
             [When to Use]\n\
-            - Complex tasks (usually 3+ steps): call update_plan first to show the plan, then execute step by step.\n\
+            - Complex tasks (usually 3+ steps): call UpdatePlan first to show the plan, then execute step by step.\n\
             - Simple tasks, Q&A, one-shot operations: do NOT call — handle directly.\n\n\
             [Requirements]\n\
             - Always include the user's goal as `objective` (mandatory on the first call).\n\
@@ -195,7 +195,7 @@ impl Tool for UpdatePlanTool {
     async fn call(&self, args: &Value, ctx: &ToolContext) -> AgentResult<Vec<Content>> {
         let plan_args: UpdatePlanArgs = serde_json::from_value(args.clone()).map_err(|e| {
             crate::types::AgentError::ToolArgsInvalid {
-                name: "update_plan".to_string(),
+                name: "UpdatePlan".to_string(),
                 raw: format!("deserialization error: {e}"),
             }
         })?;
@@ -203,7 +203,7 @@ impl Tool for UpdatePlanTool {
         // Validate
         if let Err(validation_err) = plan_args.validate() {
             return Err(crate::types::AgentError::ToolArgsInvalid {
-                name: "update_plan".to_string(),
+                name: "UpdatePlan".to_string(),
                 raw: validation_err,
             });
         }
@@ -408,10 +408,10 @@ mod tests {
     #[test]
     fn accessors_name_schema_metadata() {
         let t = UpdatePlanTool::new();
-        assert_eq!(t.name(), "update_plan");
+        assert_eq!(t.name(), "UpdatePlan");
         assert_eq!(t.schema()["required"], json!(["plan"]));
         let m = t.metadata();
-        assert_eq!(m.name, "update_plan");
+        assert_eq!(m.name, "UpdatePlan");
         assert_eq!(m.origin, "agent-base");
         assert!(m.requirements.is_empty());
     }
