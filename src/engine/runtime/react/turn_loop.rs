@@ -327,12 +327,22 @@ impl RuntimeCore {
             let turn_span =
                 tracing::info_span!("turn", session_id = session_id.id, turn = turn_count);
             let _turn_guard = turn_span.enter();
+            // Phase probe: how much of the turn passes before the LLM stream
+            // even starts (session fetch, clones, tool defs, context checks).
+            let phase_prep = std::time::Instant::now();
+            tracing::debug!(
+                session_id = session_id.id,
+                turn = turn_count,
+                "phase: pre-llm start"
+            );
 
+            let p0 = std::time::Instant::now();
             let session = self.session_manager.session_or_err(session_id).await?;
             let messages: Vec<_> = session.chat_messages().to_vec();
             let thinking_disabled = session.run_state.thinking_disabled_for_rest_of_run;
 
             drop(session);
+            tracing::debug!(ms = p0.elapsed().as_millis(), "prep: session-clone");
 
             // Apply message conversion before sending to LLM.
             // Default: strip Custom messages that providers don't understand.
@@ -353,9 +363,12 @@ impl RuntimeCore {
                 current_tools: self.activation.snapshot(),
                 workspace: std::env::current_dir().unwrap_or_default(),
             };
+            let p1 = std::time::Instant::now();
             let tool_definitions = self.tool_engine.definitions_filtered(&activation_ctx).await;
+            tracing::debug!(ms = p1.elapsed().as_millis(), "prep: tool-defs");
             let tools_for_turn = tool_definitions.clone();
 
+            let p2 = std::time::Instant::now();
             if let Some(ref ctx_mgr) = self.context_manager {
                 let before = messages.len();
                 ctx_mgr.trim(&mut messages);
@@ -368,6 +381,8 @@ impl RuntimeCore {
                 );
             }
 
+            tracing::debug!(ms = p2.elapsed().as_millis(), "prep: ctx-trim");
+            let p3 = std::time::Instant::now();
             let (messages, tools_for_turn) = self
                 .apply_pre_llm_mw(
                     session_id,
@@ -379,6 +394,7 @@ impl RuntimeCore {
                 )
                 .await?;
 
+            tracing::debug!(ms = p3.elapsed().as_millis(), "prep: pre-llm-mw");
             // Sweep self-echo UserEvent copies from event_rx — dual-written by
             // ctx.emit() (and other run-local publishers) whose direct on_event
             // copy was already rendered. Leaving them in the bus would cause
@@ -433,6 +449,7 @@ impl RuntimeCore {
                     "calling LLM"
                 );
 
+                let p_call = std::time::Instant::now();
                 let result = self
                     .llm_call_with_retry(
                         session_id,
@@ -446,6 +463,13 @@ impl RuntimeCore {
                     )
                     .await;
 
+                tracing::debug!(
+                    session_id = session_id.id,
+                    turn = turn_count,
+                    llm_ms = p_call.elapsed().as_millis(),
+                    prep_ms = phase_prep.elapsed().as_millis(),
+                    "phase: llm-call done"
+                );
                 match self
                     .handle_llm_turn(
                         session_id,
