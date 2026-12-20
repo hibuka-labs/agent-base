@@ -11,6 +11,7 @@ use crate::types::{AgentError, AgentResult, RuntimeEvent, SessionId, UserEvent};
 
 pub mod auto_continue;
 pub mod policy;
+pub mod red_test;
 pub mod update_plan;
 
 pub(crate) mod schema_budget;
