@@ -295,6 +295,18 @@ pub trait Tool: Send + Sync {
         self.timeout_ms()
     }
 
+    /// Output-budget pin: `true` = this tool keeps the full self-truncation
+    /// budget (`ToolContext::max_output_chars`) instead of being clamped to
+    /// the withhold threshold (the gate-1↔gate-2 alignment in the pipeline).
+    ///
+    /// Line-paginated readers pin themselves: clamping them to the threshold
+    /// turns one file into a stack of slice calls (2026-12-20 paging-tax
+    /// incident: a 10KB source file walked in eight 2KB reads). The withhold
+    /// layer still stands between a pinned tool's output and the context.
+    fn pinned_output_budget(&self) -> bool {
+        false
+    }
+
     /// Machine-readable metadata for tool introspection.
     ///
     /// The default implementation derives `name` and `description` from

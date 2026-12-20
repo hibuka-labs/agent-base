@@ -123,7 +123,12 @@ impl ToolExecutionPipeline for DefaultPipeline {
         // or an output with an irreducible floor).
         let tool_ctx: std::borrow::Cow<'_, ToolContext> =
             match (self.withhold.as_ref(), ctx.max_output_chars) {
-                (Some(withhold), Some(cap)) if cap > withhold.threshold_chars => {
+                // A pinned tool (line-paginated readers) keeps the full cap:
+                // clamping it to the threshold turns one file into a stack of
+                // slice calls — the paging tax this alignment exists to avoid.
+                (Some(withhold), Some(cap))
+                    if cap > withhold.threshold_chars && !tool.pinned_output_budget() =>
+                {
                     let mut clamped = ctx.clone();
                     clamped.max_output_chars = Some(withhold.threshold_chars);
                     std::borrow::Cow::Owned(clamped)
@@ -869,6 +874,47 @@ mod withhold_tests {
                 .unwrap(),
         );
         assert_eq!(out, "16000", "no withholding means no clamp");
+    }
+
+    /// protects: the pinned-output-budget escape (line-paginated readers) —
+    /// a pinned tool keeps the full cap even with withholding armed, so one
+    /// file reads in one call instead of a stack of slices (the 2026-12-20
+    /// paging tax). fails_when: the clamp still narrows a pinned tool.
+    #[tokio::test]
+    async fn a_pinned_tool_keeps_the_full_output_budget() {
+        struct PinnedBudgetEcho;
+        #[async_trait]
+        impl Tool for PinnedBudgetEcho {
+            fn name(&self) -> &'static str {
+                "pinned_budget_echo"
+            }
+            fn description(&self) -> &'static str {
+                "pinned_budget_echo"
+            }
+            fn schema(&self) -> Value {
+                json!({})
+            }
+            fn pinned_output_budget(&self) -> bool {
+                true
+            }
+            async fn call(&self, _args: &Value, ctx: &ToolContext) -> AgentResult<Vec<Content>> {
+                Ok(vec![Content::text(
+                    ctx.max_output_chars
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "none".into()),
+                )])
+            }
+        }
+        let pipeline = pipeline_with(8_000, Some(16_000));
+        let mut ctx = ctx();
+        ctx.max_output_chars = Some(16_000);
+        let out = content_text(
+            &pipeline
+                .execute(&PinnedBudgetEcho, &json!({}), &ctx)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(out, "16000", "a pinned tool keeps the full cap");
     }
 
     #[tokio::test]
