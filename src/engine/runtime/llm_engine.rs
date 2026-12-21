@@ -66,10 +66,19 @@ fn build_chat_request(
 
     // A conversation appends: it never rewrites its own prefix. Say so, so a
     // provider that caches prefixes can stop re-billing the settled part of
-    // the prompt at the input rate. Marking through the newest message is the
-    // standard shape — the breakpoint trails the conversation and each call
-    // pays only for what is new. Providers without caching ignore the claim.
-    let cache_through = request.messages.len().saturating_sub(1);
+    // the prompt at the input rate. The boundary is the last **persistent**
+    // message: an ephemeral message is a request-local tail (language anchor,
+    // late code-check notice, budget reminder) that is gone next call, so an
+    // Anthropic breakpoint on it would name a block the next request does not
+    // contain. Keeping the breakpoint on the last persistent message lets the
+    // next call hit the settled prefix and pay only for the new tail. A
+    // message list that is entirely ephemeral falls back to its last index,
+    // and providers without caching ignore the claim.
+    let cache_through = request
+        .messages
+        .iter()
+        .rposition(|m| !m.is_ephemeral())
+        .unwrap_or_else(|| request.messages.len().saturating_sub(1));
     request = request.with_cache_through(cache_through);
 
     // Tool-call batching is a permission, and the engine can honour it: the
@@ -803,6 +812,8 @@ impl StreamAggregator {
     }
 }
 
+#[cfg(test)]
+mod cache_boundary;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]

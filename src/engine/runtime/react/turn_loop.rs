@@ -46,6 +46,43 @@ pub(super) struct PostLlmMwResult {
 }
 
 impl RuntimeCore {
+    /// Log when this session's wire tool set changes between LLM calls.
+    ///
+    /// Tool definitions render at the head of the cached prompt prefix: any
+    /// add/remove/reorder invalidates the system prompt and the whole
+    /// conversation after it. One INFO line per change (hash, count, added,
+    /// removed) turns an unexpected cache miss into an attributable event.
+    /// Observability only — the request is untouched.
+    fn note_tool_defs(&self, session_id: &SessionId, tools: &[serde_json::Value]) {
+        use crate::tool::fingerprint;
+        let next = fingerprint::snapshot(tools);
+        let mut seen = self
+            .tool_defs_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match seen.get(session_id) {
+            None => {
+                seen.insert(session_id.clone(), next);
+            }
+            Some(prev) if prev.hash == next.hash => {}
+            Some(prev) => {
+                let change = fingerprint::diff(prev, &next);
+                let added = change.as_ref().map(|c| &c.added[..]).unwrap_or(&[]);
+                let removed = change.as_ref().map(|c| &c.removed[..]).unwrap_or(&[]);
+                tracing::info!(
+                    session_id = session_id.id,
+                    tool_count = next.names.len(),
+                    hash = format!("{:016x}", next.hash),
+                    prev_hash = format!("{:016x}", prev.hash),
+                    added = ?added,
+                    removed = ?removed,
+                    "tool_defs changed — tools array heads the cached prefix; expect a cache miss"
+                );
+                seen.insert(session_id.clone(), next);
+            }
+        }
+    }
+
     async fn apply_pre_llm_mw<F>(
         &self,
         session_id: &SessionId,
@@ -393,6 +430,7 @@ impl RuntimeCore {
                     max_turns,
                 )
                 .await?;
+            self.note_tool_defs(session_id, &tools_for_turn);
 
             tracing::debug!(ms = p3.elapsed().as_millis(), "prep: pre-llm-mw");
             // Sweep self-echo UserEvent copies from event_rx — dual-written by

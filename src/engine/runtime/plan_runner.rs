@@ -66,6 +66,11 @@ pub(crate) struct RuntimeCore {
     /// the next request without asking again. Shared with the
     /// [`crate::tool::ToolSearch`] that writes to it — same `Arc`, same set.
     pub(crate) activation: crate::tool::ToolActivation,
+    /// Per-session last observed wire tool-set fingerprint (prompt-cache
+    /// observability): a change moves the tools array at the head of the
+    /// cached prefix and is logged at INFO. Never alters the request.
+    pub(crate) tool_defs_seen:
+        Mutex<std::collections::HashMap<SessionId, crate::tool::fingerprint::ToolDefsSnapshot>>,
 }
 
 impl RuntimeCore {
@@ -121,6 +126,7 @@ impl RuntimeCore {
             interact,
             interact_timeout,
             activation,
+            tool_defs_seen: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
