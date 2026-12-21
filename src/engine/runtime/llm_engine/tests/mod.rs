@@ -65,6 +65,7 @@ async fn process_stream_aggregates_text_usage_and_stop() {
             total_tokens: Some(7),
             reasoning_tokens: None,
             cache_read_tokens: None,
+            cache_creation_tokens: None,
         })),
         Ok(StreamChunk::Stop {
             finish_reason: Some("stop".into()),
@@ -125,6 +126,7 @@ async fn process_stream_merges_partial_usage_events() {
             total_tokens: None,
             reasoning_tokens: None,
             cache_read_tokens: None,
+            cache_creation_tokens: None,
         })),
         Ok(StreamChunk::Usage(UsageInfo {
             prompt_tokens: Some(63),
@@ -132,6 +134,7 @@ async fn process_stream_merges_partial_usage_events() {
             total_tokens: None,
             reasoning_tokens: None,
             cache_read_tokens: None,
+            cache_creation_tokens: None,
         })),
         Ok(StreamChunk::Stop {
             finish_reason: Some("end_turn".into()),
@@ -171,6 +174,7 @@ async fn process_stream_keeps_usage_when_delta_omits_prompt() {
             total_tokens: None,
             reasoning_tokens: None,
             cache_read_tokens: None,
+            cache_creation_tokens: None,
         })),
         Ok(StreamChunk::Usage(UsageInfo {
             prompt_tokens: None,
@@ -178,6 +182,7 @@ async fn process_stream_keeps_usage_when_delta_omits_prompt() {
             total_tokens: None,
             reasoning_tokens: None,
             cache_read_tokens: None,
+            cache_creation_tokens: None,
         })),
         Ok(StreamChunk::Stop {
             finish_reason: Some("end_turn".into()),

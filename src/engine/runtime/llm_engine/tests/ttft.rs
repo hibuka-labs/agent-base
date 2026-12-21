@@ -154,6 +154,7 @@ async fn usage_and_stop_chunks_do_not_stamp_ttft() {
             total_tokens: None,
             reasoning_tokens: None,
             cache_read_tokens: None,
+            cache_creation_tokens: None,
         })),
         Ok(StreamChunk::Text("hello".into())),
         Ok(StreamChunk::Stop {

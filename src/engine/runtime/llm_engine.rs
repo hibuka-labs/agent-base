@@ -617,6 +617,8 @@ impl LlmEngine {
                                 input = ?usage.prompt_tokens,
                                 output = ?usage.completion_tokens,
                                 reasoning = ?usage.reasoning_tokens,
+                                cache_read = ?usage.cache_read_tokens,
+                                cache_creation = ?usage.cache_creation_tokens,
                                 "LLM usage chunk received"
                             );
                             match &mut aggregator.usage {
