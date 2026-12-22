@@ -1,4 +1,5 @@
 mod entry;
+mod guard_effects;
 mod text_toolcall;
 mod tool_executor;
 mod turn_dispatch;

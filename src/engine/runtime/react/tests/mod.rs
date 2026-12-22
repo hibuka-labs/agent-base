@@ -30,6 +30,7 @@ mod cap_grace;
 mod churn_reset;
 mod ephemeral;
 mod event_order;
+mod guard_effects;
 mod guards;
 mod integrity_retry;
 mod middleware;

@@ -47,12 +47,12 @@ pub use llm::{ReasoningConfig, ReasoningEffort, StreamChunk, UsageInfo};
 pub use engine::{
     AllowAllApprovalHandler, ApprovalDecision, ApprovalHandler, ApprovalRequest, CompactionKind,
     CompactionOutcome, ConsecutiveFailureRecovery, ContextCompaction, ContextWindowManager,
-    DenyAllApprovalHandler, GuardCtx, GuardDecision, InvalidArgsAction, InvalidArgsCtx,
-    InvalidArgsHandler, Middleware, NoopGuard, NoticeHandle, PostLlmCtx, PreLlmCtx, ProviderHandle,
-    ReactLoopGuard, ReissueMissingFields, RetryOnError, RiskLevel, StopOnError, StreamIntegrity,
-    ToolEnforcementConfig, ToolEnforcementMiddleware, ToolErrorAction, ToolErrorRecovery,
-    TurnFactMiddleware, TurnToolLimitMiddleware, UserMessageCtx, estimate_messages_tokens,
-    first_system_prompt,
+    DenyAllApprovalHandler, GuardChain, GuardCtx, GuardDecision, GuardEffect, InvalidArgsAction,
+    InvalidArgsCtx, InvalidArgsHandler, Middleware, NoopGuard, NoticeHandle, PostLlmCtx, PreLlmCtx,
+    ProviderHandle, ReactLoopGuard, ReissueMissingFields, RetryOnError, RiskLevel, StopOnError,
+    StreamIntegrity, ToolEnforcementConfig, ToolEnforcementMiddleware, ToolErrorAction,
+    ToolErrorRecovery, TurnFactMiddleware, TurnToolLimitMiddleware, UserMessageCtx,
+    estimate_messages_tokens, first_system_prompt,
 };
 
 // ---------------------------------------------------------------------------
@@ -60,9 +60,9 @@ pub use engine::{
 // ---------------------------------------------------------------------------
 pub use tool::{
     ActivateTool, ActivationContext, AutoContinueTool, Content, DeferredTool, DenyAllToolPolicy,
-    ExecClock, ExecPauseGuard, PurposePolicy, PurposeVerdict, Tool, ToolActivation, ToolContext,
-    ToolDecision, ToolExposure, ToolMetadata, ToolPolicy, ToolRegistry, ToolSearch, TypedTool,
-    UpdatePlanTool, normalize_step_text,
+    ExecClock, ExecPauseGuard, PolicyChain, PurposePolicy, PurposeVerdict, Tool, ToolActivation,
+    ToolContext, ToolDecision, ToolExposure, ToolMetadata, ToolPolicy, ToolRegistry, ToolSearch,
+    TypedTool, UpdatePlanTool, normalize_step_text,
 };
 
 // ---------------------------------------------------------------------------

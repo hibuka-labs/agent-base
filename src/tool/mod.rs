@@ -11,7 +11,6 @@ use crate::types::{AgentError, AgentResult, RuntimeEvent, SessionId, UserEvent};
 
 pub mod auto_continue;
 pub mod policy;
-pub mod red_test;
 pub mod update_plan;
 
 pub(crate) mod schema_budget;
@@ -41,7 +40,7 @@ pub type ActivateTool = ToolSearch;
 pub use auto_continue::AutoContinueTool;
 pub use update_plan::{UpdatePlanTool, normalize_step_text};
 
-pub use policy::{DenyAllToolPolicy, ToolDecision, ToolPolicy};
+pub use policy::{DenyAllToolPolicy, PolicyChain, ToolDecision, ToolPolicy};
 
 // Re-export pure types from agent-types
 pub use agent_types::{

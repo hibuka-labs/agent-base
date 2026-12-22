@@ -28,7 +28,7 @@ pub use checkpoint::{
     ToolResultData,
 };
 pub use execution::{FinishReason, RunOutcome};
-pub use guard::{GuardCtx, GuardDecision, GuardToolCall, HistoryOp, StreamIntegrity};
+pub use guard::{GuardCtx, GuardDecision, GuardEffect, GuardToolCall, HistoryOp, StreamIntegrity};
 pub use interaction::{AskAnswer, AskOption};
 pub use message::MessageRole;
 pub use notify::{Notice, NoticeKind};

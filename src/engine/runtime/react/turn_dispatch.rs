@@ -353,6 +353,7 @@ impl RuntimeCore {
             .build_guard_ctx(turn_ctx, "", false, false, false, thinking_disabled)
             .await;
         let decision = self.guard.on_tool_call(&guard_ctx).await;
+        let effects = decision.into_effects();
 
         // Turn-as-transaction seam: RetryTurn discards this response whole —
         // no history commit, no tool execution — and re-asks the LLM from the
@@ -369,10 +370,10 @@ impl RuntimeCore {
             .await?;
         }
 
-        if matches!(
-            decision,
-            crate::engine::react_loop_guard::GuardDecision::RetryTurn
-        ) {
+        if effects
+            .iter()
+            .any(|e| matches!(e, crate::engine::react_loop_guard::GuardEffect::RetryTurn))
+        {
             const KERNEL_SILENT_RETRY_CAP: u32 = 2;
             if turn_ctx.silent_retries_in_round < KERNEL_SILENT_RETRY_CAP {
                 tracing::warn!(
@@ -409,12 +410,13 @@ impl RuntimeCore {
         }
 
         // 2. Handle RestoreThinking (update RunState)
-        if matches!(
-            decision,
-            crate::engine::react_loop_guard::GuardDecision::RestoreThinking
-        ) {
-            self.execute_guard_decision(decision, turn_ctx, metrics)
-                .await?;
+        if effects.iter().any(|e| {
+            matches!(
+                e,
+                crate::engine::react_loop_guard::GuardEffect::RestoreThinking
+            )
+        }) {
+            self.apply_guard_effects(effects, turn_ctx, metrics).await?;
         }
 
         // 3. Execute tools regardless of guard decision
@@ -474,12 +476,14 @@ impl RuntimeCore {
             .build_guard_ctx(turn_ctx, "", false, false, false, thinking_disabled)
             .await;
         let decision = self.guard.on_tool_call(&guard_ctx).await;
-        if matches!(
-            decision,
-            crate::engine::react_loop_guard::GuardDecision::RestoreThinking
-        ) {
-            self.execute_guard_decision(decision, turn_ctx, metrics)
-                .await?;
+        let effects = decision.into_effects();
+        if effects.iter().any(|e| {
+            matches!(
+                e,
+                crate::engine::react_loop_guard::GuardEffect::RestoreThinking
+            )
+        }) {
+            self.apply_guard_effects(effects, turn_ctx, metrics).await?;
         }
 
         let mut slot = backend.lock().await;
@@ -834,200 +838,5 @@ impl RuntimeCore {
             let _ = self.session_manager.session_store().save(&session).await;
         }
         Err(e)
-    }
-
-    // ── Guard decision execution ────────────────────────────────────────
-
-    /// Execute a guard decision — fire events, inject nudge, or terminate.
-    pub(super) async fn execute_guard_decision(
-        &self,
-        decision: crate::engine::react_loop_guard::GuardDecision,
-        turn_ctx: &TurnCtx<'_>,
-        metrics: &TurnMetrics<'_>,
-    ) -> AgentResult<TurnFlow> {
-        use crate::engine::react_loop_guard::GuardDecision;
-        match decision {
-            GuardDecision::RetryTurn => {
-                // Out of contract here (on_turn paths commit or have no
-                // ladder to fall to) — never discard a committed response.
-                tracing::warn!(
-                    session_id = turn_ctx.session_id.id,
-                    turn = turn_ctx.turn_count,
-                    "RetryTurn from on_turn is not actionable (response already committed) — continuing"
-                );
-                self.fire_turn_end(TurnEndCtx {
-                    ttft_ms: metrics.ttft_ms,
-                    llm_duration_ms: metrics.llm_duration_ms,
-                    usage: metrics.usage,
-                    text_length: metrics.text_len,
-                    has_thinking: metrics.has_thinking,
-                    thinking_bytes: metrics.thinking_bytes,
-                    llm_calls: 1,
-                    ..TurnEndCtx::new(
-                        turn_ctx.session_id,
-                        turn_ctx.turn_count,
-                        turn_ctx.turn_start,
-                        turn_ctx.model,
-                        turn_ctx.user_input,
-                        RunOutcome::Continuing,
-                    )
-                })
-                .await;
-                Ok(TurnFlow::Continue)
-            }
-            GuardDecision::HistoryControl(op) => {
-                tracing::info!(
-                    session_id = turn_ctx.session_id.id,
-                    turn = turn_ctx.turn_count,
-                    ?op,
-                    "guard rewrote history"
-                );
-                self.fire_turn_end(TurnEndCtx {
-                    ttft_ms: metrics.ttft_ms,
-                    llm_duration_ms: metrics.llm_duration_ms,
-                    usage: metrics.usage,
-                    text_length: metrics.text_len,
-                    has_thinking: metrics.has_thinking,
-                    thinking_bytes: metrics.thinking_bytes,
-                    llm_calls: 1,
-                    ..TurnEndCtx::new(
-                        turn_ctx.session_id,
-                        turn_ctx.turn_count,
-                        turn_ctx.turn_start,
-                        turn_ctx.model,
-                        turn_ctx.user_input,
-                        RunOutcome::Continuing,
-                    )
-                })
-                .await;
-                self.with_session_mut(turn_ctx.session_id, |session| {
-                    session.apply_history_op(&op);
-                })
-                .await?;
-                Ok(TurnFlow::Continue)
-            }
-            GuardDecision::Continue { nudge } => {
-                tracing::info!(
-                    session_id = turn_ctx.session_id.id,
-                    turn = turn_ctx.turn_count,
-                    "guard decided to continue"
-                );
-                self.fire_turn_end(TurnEndCtx {
-                    ttft_ms: metrics.ttft_ms,
-                    llm_duration_ms: metrics.llm_duration_ms,
-                    usage: metrics.usage,
-                    text_length: metrics.text_len,
-                    has_thinking: metrics.has_thinking,
-                    thinking_bytes: metrics.thinking_bytes,
-                    llm_calls: 1,
-                    ..TurnEndCtx::new(
-                        turn_ctx.session_id,
-                        turn_ctx.turn_count,
-                        turn_ctx.turn_start,
-                        turn_ctx.model,
-                        turn_ctx.user_input,
-                        RunOutcome::Continuing,
-                    )
-                })
-                .await;
-                if let Some(msg) = nudge {
-                    self.with_session_mut(turn_ctx.session_id, |session| {
-                        session.push_message(MessageRole::User, &msg);
-                    })
-                    .await?;
-                }
-                Ok(TurnFlow::Continue)
-            }
-            GuardDecision::Complete => {
-                tracing::info!(
-                    session_id = turn_ctx.session_id.id,
-                    turn = turn_ctx.turn_count,
-                    "guard decided task is complete"
-                );
-                self.fire_turn_end(TurnEndCtx {
-                    ttft_ms: metrics.ttft_ms,
-                    llm_duration_ms: metrics.llm_duration_ms,
-                    usage: metrics.usage,
-                    text_length: metrics.text_len,
-                    has_thinking: metrics.has_thinking,
-                    thinking_bytes: metrics.thinking_bytes,
-                    llm_calls: 1,
-                    ..TurnEndCtx::new(
-                        turn_ctx.session_id,
-                        turn_ctx.turn_count,
-                        turn_ctx.turn_start,
-                        turn_ctx.model,
-                        turn_ctx.user_input,
-                        RunOutcome::Completed,
-                    )
-                })
-                .await;
-                Ok(TurnFlow::Done(RunOutcome::Completed))
-            }
-            GuardDecision::Fail { error } => {
-                tracing::warn!(
-                    session_id = turn_ctx.session_id.id,
-                    turn = turn_ctx.turn_count,
-                    error = %error,
-                    "guard decided to fail"
-                );
-                self.fire_guard_fail(turn_ctx, metrics, &error).await;
-                Ok(TurnFlow::Done(RunOutcome::Failed { error }))
-            }
-            GuardDecision::DisableThinking { nudge } => {
-                self.with_session_mut(turn_ctx.session_id, |session| {
-                    session.run_state.thinking_disabled_for_rest_of_run = true;
-                    session.push_message(MessageRole::User, &nudge);
-                })
-                .await?;
-
-                self.fire_turn_end(TurnEndCtx {
-                    ttft_ms: metrics.ttft_ms,
-                    llm_duration_ms: metrics.llm_duration_ms,
-                    usage: metrics.usage,
-                    text_length: metrics.text_len,
-                    has_thinking: metrics.has_thinking,
-                    thinking_bytes: metrics.thinking_bytes,
-                    llm_calls: 1,
-                    ..TurnEndCtx::new(
-                        turn_ctx.session_id,
-                        turn_ctx.turn_count,
-                        turn_ctx.turn_start,
-                        turn_ctx.model,
-                        turn_ctx.user_input,
-                        RunOutcome::Continuing,
-                    )
-                })
-                .await;
-
-                tracing::info!(
-                    session_id = turn_ctx.session_id.id,
-                    turn = turn_ctx.turn_count,
-                    "thinking disabled by guard"
-                );
-                Ok(TurnFlow::Continue)
-            }
-            GuardDecision::RestoreThinking => {
-                let original = self
-                    .session_manager
-                    .session_or_err(turn_ctx.session_id)
-                    .await
-                    .map(|s| s.run_state.original_thinking_enabled)
-                    .unwrap_or(false);
-
-                self.with_session_mut(turn_ctx.session_id, |session| {
-                    session.run_state.thinking_disabled_for_rest_of_run = !original;
-                })
-                .await?;
-
-                tracing::info!(
-                    session_id = turn_ctx.session_id.id,
-                    turn = turn_ctx.turn_count,
-                    thinking_enabled = original,
-                    "thinking restored by guard"
-                );
-                Ok(TurnFlow::Continue)
-            }
-        }
     }
 }

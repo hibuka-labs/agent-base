@@ -106,6 +106,8 @@ impl FinishReason {
 /// - `Failed` — unrecoverable error; run ends.
 /// - `MaxTurnsExceeded` — hit the turn cap; run ends.
 /// - `Cancelled` — user or system cancelled; run ends.
+/// - `Stopped` — a guard stopped the run gracefully (neither completed nor
+///   failed); run ends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunOutcome {
     Completed,
@@ -113,6 +115,7 @@ pub enum RunOutcome {
     Failed { error: String },
     MaxTurnsExceeded { turns: u32 },
     Cancelled,
+    Stopped { reason: String },
 }
 
 #[cfg(test)]

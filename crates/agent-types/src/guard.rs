@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::execution::FinishReason;
+use crate::notify::NoticeKind;
 use crate::session::SessionId;
 
 /// Guard decision — returned by guard, executed by base loop.
@@ -53,6 +54,67 @@ pub enum GuardDecision {
     /// the op's payload. Honoured like `Continue`: the turn ends normally
     /// first.
     HistoryControl(HistoryOp),
+
+    /// No opinion: in a chain, hand the turn to the next (lower-priority)
+    /// guard; standalone, the executor treats it as `Complete`.
+    Pass,
+
+    /// Primitive effects, executed in list order by the shared executor.
+    Effects(Vec<GuardEffect>),
+}
+
+impl GuardDecision {
+    /// Map the decision onto the primitive effect vocabulary. Legacy
+    /// variants keep their exact old meaning; `Effects` passes through;
+    /// `Pass` (standalone) is equivalent to `Complete`.
+    pub fn into_effects(self) -> Vec<GuardEffect> {
+        match self {
+            GuardDecision::Continue { nudge: Some(text) } => vec![GuardEffect::Nudge(text)],
+            GuardDecision::Continue { nudge: None } => vec![GuardEffect::Continue],
+            GuardDecision::Complete | GuardDecision::Pass => vec![GuardEffect::Complete],
+            GuardDecision::Fail { error } => vec![GuardEffect::Fail { error }],
+            GuardDecision::DisableThinking { nudge } => {
+                vec![GuardEffect::DisableThinking { nudge }]
+            }
+            GuardDecision::RestoreThinking => vec![GuardEffect::RestoreThinking],
+            GuardDecision::RetryTurn => vec![GuardEffect::RetryTurn],
+            GuardDecision::HistoryControl(op) => vec![GuardEffect::RewriteHistory(op)],
+            GuardDecision::Effects(effects) => effects,
+        }
+    }
+}
+
+/// A primitive effect a guard can return. The executor runs the list in
+/// order: on a terminal effect (`Complete` / `Stop` / `Fail` / `RetryTurn`
+/// once actionable) it decides immediately and ignores the rest; non-terminal
+/// effects (`Nudge` / `Notice` / `RewriteHistory` / `DisableThinking` /
+/// `RestoreThinking` / `Continue`) take effect in place and execution
+/// continues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuardEffect {
+    /// Keep looping (no message) — maps from old `Continue { nudge: None }`.
+    Continue,
+    /// Inject one user message and keep looping — old `Continue { nudge: Some }`.
+    Nudge(String),
+    /// Normal completion (`RunOutcome::Completed`) — old `Complete`.
+    Complete,
+    /// Graceful stop: end the current run — neither completed nor failed
+    /// (`RunOutcome::Stopped { reason }`). Emits no guard_fail and builds no
+    /// error. A guard that wants a user-visible line pairs it with `Notice`.
+    Stop { reason: String },
+    /// Failure termination (`RunOutcome::Failed { error }`) — old `Fail`.
+    Fail { error: String },
+    /// Discard this turn and re-ask — old `RetryTurn`.
+    RetryTurn,
+    /// Roll back / rewrite history — old `HistoryControl(HistoryOp)`.
+    RewriteHistory(HistoryOp),
+    /// Disable thinking + inject a nudge — old `DisableThinking { nudge }`.
+    DisableThinking { nudge: String },
+    /// Restore thinking — old `RestoreThinking`.
+    RestoreThinking,
+    /// Display-only notice to the user (never injected into the model) via
+    /// the engine's `NoticeHandle` with source `"guard"`.
+    Notice { kind: NoticeKind, text: String },
 }
 
 /// History rewrite operations — executed by the kernel via one shared path,
@@ -187,4 +249,82 @@ pub struct GuardCtx {
     /// Guards can use this to nudge the model to wrap up when running low on turns.
     /// When remaining_turns == 0, the run will be terminated with MaxTurnsExceeded.
     pub remaining_turns: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rollback() -> HistoryOp {
+        HistoryOp::Rollback {
+            steps: 2,
+            then: Some("again".to_string()),
+        }
+    }
+
+    #[test]
+    fn into_effects_maps_every_legacy_variant() {
+        let cases: Vec<(GuardDecision, Vec<GuardEffect>)> = vec![
+            (
+                GuardDecision::Continue {
+                    nudge: Some("keep going".to_string()),
+                },
+                vec![GuardEffect::Nudge("keep going".to_string())],
+            ),
+            (
+                GuardDecision::Continue { nudge: None },
+                vec![GuardEffect::Continue],
+            ),
+            (GuardDecision::Complete, vec![GuardEffect::Complete]),
+            (GuardDecision::Pass, vec![GuardEffect::Complete]),
+            (
+                GuardDecision::Fail {
+                    error: "boom".to_string(),
+                },
+                vec![GuardEffect::Fail {
+                    error: "boom".to_string(),
+                }],
+            ),
+            (
+                GuardDecision::DisableThinking {
+                    nudge: "no think".to_string(),
+                },
+                vec![GuardEffect::DisableThinking {
+                    nudge: "no think".to_string(),
+                }],
+            ),
+            (
+                GuardDecision::RestoreThinking,
+                vec![GuardEffect::RestoreThinking],
+            ),
+            (GuardDecision::RetryTurn, vec![GuardEffect::RetryTurn]),
+            (
+                GuardDecision::HistoryControl(rollback()),
+                vec![GuardEffect::RewriteHistory(rollback())],
+            ),
+            (
+                GuardDecision::Effects(vec![
+                    GuardEffect::Notice {
+                        kind: NoticeKind::Warning,
+                        text: "heads up".to_string(),
+                    },
+                    GuardEffect::Stop {
+                        reason: "done".to_string(),
+                    },
+                ]),
+                vec![
+                    GuardEffect::Notice {
+                        kind: NoticeKind::Warning,
+                        text: "heads up".to_string(),
+                    },
+                    GuardEffect::Stop {
+                        reason: "done".to_string(),
+                    },
+                ],
+            ),
+        ];
+        for (decision, expected) in cases {
+            assert_eq!(decision.clone().into_effects(), expected, "{decision:?}");
+        }
+    }
 }
