@@ -337,8 +337,33 @@ impl AgentSession {
     }
 
     pub fn push_tool_result(&mut self, tool_call_id: &str, content: impl Into<String>) {
-        self.chat_messages
-            .push(ChatMessage::tool(tool_call_id, content));
+        // Name the result after the tool that produced it: the id → name
+        // binding lives on the issuing Assistant's `tool_calls` (the plain
+        // `ChatMessage::tool` constructor drops the name), and history
+        // projections that replay this list attribute a result inside a
+        // parallel block by it. The variant is built inline — the named
+        // constructor is not on every `llm-trait` release this crate pins.
+        self.chat_messages.push(ChatMessage::Tool {
+            tool_call_id: tool_call_id.into(),
+            name: self.tool_call_name(tool_call_id),
+            content: content.into(),
+            images: Vec::new(),
+        });
+    }
+
+    /// The name a `tool_call_id` was issued under, read from the nearest
+    /// preceding Assistant message's `tool_calls`.
+    fn tool_call_name(&self, tool_call_id: &str) -> Option<String> {
+        self.chat_messages.iter().rev().find_map(|m| match m {
+            ChatMessage::Assistant {
+                tool_calls: Some(tcs),
+                ..
+            } => tcs
+                .iter()
+                .find(|tc| tc.id == tool_call_id)
+                .map(|tc| tc.name.clone()),
+            _ => None,
+        })
     }
 
     /// Remove all ephemeral messages (ephemeral=true).

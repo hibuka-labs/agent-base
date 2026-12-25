@@ -483,3 +483,56 @@ fn apply_history_op_rolls_back_then_injects() {
         ChatMessage::User { content, .. } if content == "fresh start"
     ));
 }
+
+/// Value: protects="the user's own words" consumers — the Rollback `then`
+/// payload is engine-composed (throttle/guard contract text), so it must ride
+/// the synthetic marker, not sit on the seat as the user's voice.
+/// fails_when=the `then` message lands without the marker.
+/// why_new=the delivery classified it as a real user message (2026-12-25).
+#[test]
+fn apply_history_op_then_message_is_synthetic() {
+    use crate::types::HistoryOp;
+    let mut s = make_session();
+    s.push_message(MessageRole::System, "sys");
+    s.push_message(MessageRole::User, "task");
+    s.push_message(MessageRole::Assistant, "a1");
+    s.apply_history_op(&HistoryOp::Rollback {
+        steps: usize::MAX,
+        then: Some("fresh start".to_string()),
+    });
+    assert!(
+        s.chat_messages()[1].is_synthetic(),
+        "the `then` payload is machine-composed — it must carry the synthetic marker"
+    );
+}
+
+/// A tool result names the tool that produced it: the id → name binding
+/// lives on the issuing Assistant's tool_calls, and the engine's plain
+/// `ChatMessage::tool` constructor would leave the field `None` forever.
+/// Display projections that replay history (the TUI resume replay) read
+/// this field to attribute a result inside a parallel block.
+/// fails_when=the pushed result carries `name: None` or another tool's name.
+#[test]
+fn push_tool_result_carries_the_tool_name() {
+    let mut s = make_session();
+    s.push_message(MessageRole::User, "do something");
+    s.push_assistant_tool_calls(
+        &[("id1".into(), "Shell".into(), "{\"command\":\"ls\"}".into())],
+        None,
+        None,
+    );
+    s.push_tool_result("id1", "file.txt");
+    match s.chat_messages().last() {
+        Some(ChatMessage::Tool {
+            name,
+            tool_call_id,
+            content,
+            ..
+        }) => {
+            assert_eq!(tool_call_id, "id1");
+            assert_eq!(name.as_deref(), Some("Shell"));
+            assert_eq!(content, "file.txt");
+        }
+        other => panic!("expected Tool message, got {other:?}"),
+    }
+}
