@@ -3,22 +3,29 @@
 //! spinning instead of working.
 //!
 //! The detector slides a per-session window of `(tool, normalized-args
-//! signature, result class)` triples. A result contributes nothing when it
-//! is a 闸2 withheld receipt, a failure, or the same content hash a previous
-//! step already produced. Three patterns complete a churn *episode*:
+//! signature, result class)` triples. A step contributes nothing when it is
+//! a 闸2 withheld receipt, a failure, or an *exact repeat* — the same call
+//! identity returning the same content hash it already returned. A first-time
+//! call identity always counts as progress even when its result text recycles
+//! an earlier hash: write-family receipts are path-only
+//! ("Successfully applied 1 edit(s) to …"), so a mechanical sweep of
+//! edits to one file hashes identically while doing real work (session
+//! 20261223_318193d7: the streak pattern fired twice on edit sweeps).
+//! Three patterns complete a churn *episode*:
 //!
 //! 1. the same call repeated with no new result;
 //! 2. an A-B-A swing between two calls, both legs stale;
-//! 3. a streak of steps with no new hash.
+//! 3. a streak of steps with no new result.
 //!
 //! At most one episode line per no-new-information stretch ("每段空转一次"):
-//! an episode reports once, and progress (a hash new to the window) re-arms
-//! detection. False-positive exemptions sit in the feed contract — pagination
-//! continuations differ in args (different signatures, no special case), a
-//! re-read after an edit carries a new hash (naturally exempt), and the one
-//! identical repeat after a withheld receipt is the 闸2 acceptance contract,
-//! never judged. `pre_resolved` calls, `replay_batch` replays and results
-//! parked on `waiting_for_human` are never fed at all.
+//! an episode reports once, and progress (a new hash, or a first-time call
+//! identity) re-arms detection. False-positive exemptions sit in the feed
+//! contract — pagination continuations differ in args (different signatures,
+//! no special case), a re-read after an edit carries a new hash (naturally
+//! exempt), a first-time call identity is a new attempt by construction, and
+//! the one identical repeat after a withheld receipt is the 闸2 acceptance
+//! contract, never judged. `pre_resolved` calls, `replay_batch` replays and
+//! results parked on `waiting_for_human` are never fed at all.
 //!
 //! The window lives here (engine-level, per session) because it must not ride
 //! a checkpoint; the count is `RunState::churn_count` (session-lifetime).
@@ -112,11 +119,14 @@ struct SessionWindow {
 }
 
 impl SessionWindow {
-    /// Has this hash already been produced inside the window?
-    fn has_seen_hash(&self, hash: u64) -> bool {
+    /// Has this call identity already returned exactly this outcome inside the
+    /// window? An *exact* repeat is the only content-hash step that brings
+    /// nothing new — a different call identity returning a recycled hash is a
+    /// new attempt (write receipts are path-only and collide across real work).
+    fn has_seen_pair(&self, signature: u64, outcome: ChurnOutcome) -> bool {
         self.steps
             .iter()
-            .any(|s| s.outcome == ChurnOutcome::Hash(hash))
+            .any(|s| s.signature == signature && s.outcome == outcome)
     }
 
     /// The most recent earlier step on the same call identity.
@@ -176,8 +186,14 @@ impl ChurnDetector {
         let window = sessions.entry(session.clone()).or_default();
 
         // Progress signal and prior identity computed before the step joins
-        // the window — the step must never judge itself.
-        let informative = matches!(outcome, ChurnOutcome::Hash(h) if !window.has_seen_hash(h));
+        // the window — the step must never judge itself. A content hash is
+        // progress unless this exact call already returned it; receipts and
+        // failures never are. (Result text alone is a poor "nothing new"
+        // proxy: write-family receipts are path-only, so three applied edits
+        // to one file hash identically while doing real work — session
+        // 20261223_318193d7, two false streaks on edit sweeps.)
+        let informative =
+            matches!(outcome, ChurnOutcome::Hash(_)) && !window.has_seen_pair(signature, outcome);
         let prev_same_outcome = window.prev_same_signature(signature).map(|s| s.outcome);
 
         // 闸2 contract: the first identical repeat after a withheld receipt is
@@ -274,7 +290,8 @@ fn evaluate_triggers(
         ));
     }
 
-    // ③ a streak of steps with no new hash.
+    // ③ a streak of steps with no new result (failures, receipts, exact
+    // repeats — a first-time call identity is a new attempt and resets it).
     if window.stale_streak >= STALE_STREAK_LEN {
         return Some(format!(
             "{CHURN_NOTICE_SOURCE}: {} calls in a row returned nothing new — \
@@ -511,22 +528,75 @@ mod tests {
         );
     }
 
-    /// protects: the stale streak — three steps in a row with no new hash is
-    /// a flailing episode even when every step is a different call.
-    /// fails_when=three stale steps pass quiet because no single call
-    /// repeated.
+    /// protects: the stale streak — three steps in a row with no new result is
+    /// a flailing episode even when every step is a different call (failing
+    /// probes bring no content at all). fails_when=failing flurries pass
+    /// quiet because no single call repeated.
     #[test]
-    fn three_stale_steps_with_no_new_hash_is_a_streak_episode() {
+    fn three_stale_steps_with_no_new_result_is_a_streak_episode() {
         let detector = ChurnDetector::new();
-        assert_eq!(feed(&detector, "read_a", "{}", "same old"), None);
-        assert_eq!(feed(&detector, "read_b", "{}", "same old"), None);
-        assert_eq!(feed(&detector, "read_c", "{}", "same old"), None);
-        let episode = feed(&detector, "read_d", "{}", "same old")
-            .expect("the fourth stale step completes a streak of three");
+        for (tool, args) in [
+            ("exec_b", r#"{"cmd":"ls"}"#),
+            ("exec_c", r#"{"cmd":"pwd"}"#),
+        ] {
+            let signature = call_signature(tool, args);
+            assert_eq!(
+                detector.observe(&session(), tool, signature, ChurnOutcome::Error),
+                None
+            );
+        }
+        let signature = call_signature("exec_d", r#"{"cmd":"whoami"}"#);
+        let episode = detector
+            .observe(&session(), "exec_d", signature, ChurnOutcome::Error)
+            .expect("the third failing step completes a streak of three");
         assert!(
             episode.contains("3 calls in a row"),
             "the line counts the streak: {episode}"
         );
+    }
+
+    /// protects: a mechanical write sweep is real work, not a spin — applied
+    /// edits to one file return byte-identical path-only receipts while the
+    /// patch args differ (session 20261223_318193d7: the streak pattern fired
+    /// twice on edit sweeps and read as "the agent is stuck"). fails_when=a
+    /// sweep of distinct edits is flagged because their receipts recycle one
+    /// hash.
+    #[test]
+    fn same_file_edits_with_identical_receipts_are_not_a_streak() {
+        let detector = ChurnDetector::new();
+        let receipt = "Successfully applied 1 edit(s) to src/external/state.rs.";
+        for (old, new) in [("a", "b"), ("c", "d"), ("e", "f"), ("g", "h")] {
+            let args = format!(
+                r#"{{"path":"src/external/state.rs","old_string":"{old}","new_string":"{new}"}}"#
+            );
+            assert_eq!(
+                feed(&detector, "Edit", &args, receipt),
+                None,
+                "an applied edit with fresh args is progress ({old} -> {new})"
+            );
+        }
+    }
+
+    /// protects: a first-time call identity is a new attempt — three probes
+    /// that happen to return the same content are quiet by construction (the
+    /// streak pattern only counts failures, receipts and exact repeats).
+    /// fails_when=recycled content across novel calls re-arms a false streak.
+    #[test]
+    fn novel_calls_with_recycled_content_are_new_attempts() {
+        let detector = ChurnDetector::new();
+        for (path, tool) in [
+            ("a.rs", "read_a"),
+            ("b.rs", "read_b"),
+            ("c.rs", "read_c"),
+            ("d.rs", "read_d"),
+        ] {
+            let args = format!(r#"{{"path":"{path}"}}"#);
+            assert_eq!(
+                feed(&detector, tool, &args, "same old"),
+                None,
+                "{path} is a call the window has not seen"
+            );
+        }
     }
 
     /// protects: one episode per segment (每段空转一次) — a longer spin stays

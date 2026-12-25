@@ -503,3 +503,47 @@ async fn two_screenshots_complete_a_turn_at_the_production_limit() {
         unreachable => panic!("not a user message: {unreachable:?}"),
     }
 }
+
+#[tokio::test]
+async fn queued_follow_up_lands_as_synthetic_user_message() {
+    // The message-queue follow-up channel feeds engine continuations, not the
+    // user's typing — drained copies must carry the synthetic marker.
+    let scripted = Arc::new(ScriptedProvider::new(vec![
+        vec![
+            StreamChunk::Text("done".to_string()),
+            StreamChunk::Stop {
+                finish_reason: Some("stop".to_string()),
+            },
+        ],
+        vec![
+            StreamChunk::Text("follow-up done".to_string()),
+            StreamChunk::Stop {
+                finish_reason: Some("stop".to_string()),
+            },
+        ],
+    ]));
+    let runtime = AgentBuilder::new(scripted)
+        .system_prompt("You are a helpful assistant.")
+        .build()
+        .expect("build runtime");
+
+    let sid = runtime.create_session().await;
+    runtime.follow_up("continue working on the task".to_string());
+
+    let result = runtime
+        .run_managed(sid.clone(), "do something", |_| Ok(()))
+        .await;
+    assert!(result.is_ok(), "run_managed failed: {:?}", result.err());
+
+    let session = runtime.session(&sid).await.expect("session exists");
+    let queued: Vec<&ChatMessage> = session
+        .chat_messages()
+        .iter()
+        .filter(|m| matches!(m, ChatMessage::User { content, .. } if content == "continue working on the task"))
+        .collect();
+    assert_eq!(queued.len(), 1, "queued follow-up should land once");
+    assert!(
+        queued[0].is_synthetic(),
+        "a queued follow-up is engine-composed — it must carry the synthetic marker"
+    );
+}

@@ -131,7 +131,9 @@ impl AgentSession {
             HistoryOp::Rollback { steps, then } => {
                 self.rollback_turns(*steps);
                 if let Some(msg) = then {
-                    self.push_message(MessageRole::User, msg.clone());
+                    // Engine-composed (throttle/guard contract text), never the
+                    // user's voice — synthetic keeps it out of the task trail.
+                    self.push_user_synthetic(msg.clone());
                 }
             }
         }

@@ -180,3 +180,67 @@ async fn run_managed_cancel_cleans_up_ephemeral_messages() {
         session.chat_messages()
     );
 }
+
+// ── Bug regression (2026-12-25, session 20261225_706130a2): machine text on
+// the user seat must never masquerade as the user's own words ──────────────
+
+/// Fires one follow-up on the first `on_post_llm`, like the guard middlewares
+/// do on their threshold crossing (e.g. `RepeatToolLimitMiddleware`'s nudge).
+struct FollowUpMiddleware {
+    fired: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Middleware for FollowUpMiddleware {
+    async fn on_post_llm(&self, ctx: &mut PostLlmCtx) -> AgentResult<()> {
+        if !self.fired.swap(true, Ordering::SeqCst) {
+            ctx.follow_up_message = Some("MACHINE NUDGE: stop repeating calls.".to_string());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn follow_up_message_lands_as_synthetic_user_message() {
+    let runtime = AgentBuilder::new(Arc::new(ScriptedProvider::new(vec![
+        vec![
+            StreamChunk::Text("working".to_string()),
+            StreamChunk::Stop {
+                finish_reason: Some("stop".to_string()),
+            },
+        ],
+        vec![
+            StreamChunk::Text("done".to_string()),
+            StreamChunk::Stop {
+                finish_reason: Some("stop".to_string()),
+            },
+        ],
+    ])))
+    .system_prompt("test")
+    .middleware(FollowUpMiddleware {
+        fired: Arc::new(AtomicBool::new(false)),
+    })
+    .build()
+    .expect("build runtime");
+
+    let sid = runtime.create_session().await;
+    let result = runtime.run_turn(sid.clone(), "hi", |_| Ok(())).await;
+    assert!(result.is_ok(), "run_turn failed: {:?}", result.err());
+
+    let session = runtime.session(&sid).await.expect("session exists");
+    let follow_ups: Vec<&ChatMessage> = session
+        .chat_messages()
+        .iter()
+        .filter(|m| matches!(m, ChatMessage::User { content, .. } if content == "MACHINE NUDGE: stop repeating calls."))
+        .collect();
+    assert_eq!(
+        follow_ups.len(),
+        1,
+        "the follow-up should land exactly once, got: {:?}",
+        session.chat_messages()
+    );
+    assert!(
+        follow_ups[0].is_synthetic(),
+        "a middleware follow-up is machine-composed — it must carry the synthetic marker, not sit on the seat as the user's own words"
+    );
+}

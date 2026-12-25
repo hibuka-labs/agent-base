@@ -831,7 +831,9 @@ impl RuntimeCore {
 
             for msg in follow_up_msgs {
                 self.with_session_mut(&session_id, |session| {
-                    session.push_message(MessageRole::User, &msg);
+                    // The follow-up queue carries engine continuations, not the
+                    // user's typing — synthetic, like every machine-made input.
+                    session.push_user_synthetic(&msg);
                 })
                 .await?;
             }

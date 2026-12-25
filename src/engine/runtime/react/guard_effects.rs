@@ -7,7 +7,7 @@
 
 use crate::engine::react_loop_guard::{GuardDecision, GuardEffect};
 use crate::engine::runtime::plan_runner::RuntimeCore;
-use crate::types::{AgentResult, MessageRole, RunOutcome};
+use crate::types::{AgentResult, RunOutcome};
 
 use super::turn_end::TurnEndCtx;
 use super::turn_guard::{TurnCtx, TurnMetrics};
@@ -63,7 +63,7 @@ impl RuntimeCore {
                         "guard decided to continue"
                     );
                     self.with_session_mut(turn_ctx.session_id, |session| {
-                        session.push_message(MessageRole::User, &msg);
+                        session.push_user_synthetic(&msg);
                     })
                     .await?;
                     needs_turn_end = true;
@@ -162,7 +162,7 @@ impl RuntimeCore {
                 GuardEffect::DisableThinking { nudge } => {
                     self.with_session_mut(turn_ctx.session_id, |session| {
                         session.run_state.thinking_disabled_for_rest_of_run = true;
-                        session.push_message(MessageRole::User, &nudge);
+                        session.push_user_synthetic(&nudge);
                     })
                     .await?;
                     tracing::info!(

@@ -295,3 +295,49 @@ async fn effects_retry_turn_on_tool_call_is_honored() {
         "the discarded tool batch must never execute"
     );
 }
+
+#[tokio::test]
+async fn guard_authored_messages_land_as_synthetic() {
+    // Classification (2026-12-25): a guard's texts are engine-composed, never
+    // the user's own words — they must ride the synthetic marker so "what did
+    // the user actually say" consumers stay honest.
+    let guard = Arc::new(OneShotEffectsGuard::new(GuardDecision::Effects(vec![
+        GuardEffect::Nudge("keep going".to_string()),
+        GuardEffect::DisableThinking {
+            nudge: "thinking off notice".to_string(),
+        },
+    ])));
+    let runtime = AgentBuilder::new(Arc::new(ScriptedProvider::new(vec![
+        text_round("one"),
+        text_round("two"),
+    ])))
+    .system_prompt("test")
+    .guard_dyn(guard)
+    .build()
+    .expect("build");
+
+    let sid = runtime.create_session().await;
+    runtime
+        .run_turn(sid.clone(), "start", |_| Ok(()))
+        .await
+        .expect("run ok");
+
+    let session = runtime.session(&sid).await.expect("session");
+    for needle in ["keep going", "thinking off notice"] {
+        let landed: Vec<&ChatMessage> = session
+            .chat_messages()
+            .iter()
+            .filter(|m| matches!(m, ChatMessage::User { content, .. } if content == needle))
+            .collect();
+        assert_eq!(
+            landed.len(),
+            1,
+            "{needle} should land once: {:?}",
+            session.chat_messages()
+        );
+        assert!(
+            landed[0].is_synthetic(),
+            "guard message {needle:?} must carry the synthetic marker"
+        );
+    }
+}

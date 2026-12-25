@@ -252,8 +252,12 @@ impl RuntimeCore {
         }
 
         if let Some(follow_up) = follow_up_message {
+            // Machine-composed (guard nudges, auto-continue, tool enforcement):
+            // synthetic, so "the user's own words" consumers never read engine
+            // text as the user — 2026-12-25 a guard nudge flipped reply-language
+            // detection mid-session exactly this way.
             self.with_session_mut(turn_ctx.session_id, |session| {
-                session.push_message(MessageRole::User, &follow_up);
+                session.push_user_synthetic(&follow_up);
             })
             .await?;
             return Ok(TurnFlow::Continue);
