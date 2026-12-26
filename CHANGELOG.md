@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-12-26
+
+### Fixed
+
+- **An exact repeat stops counting as progress.** The churn ledger (step
+  identity + result class) now contributes nothing for a withheld receipt,
+  a failure, or the same call identity returning the same content hash it
+  already returned — while a first-time call identity still counts even
+  when its result text recycles an earlier hash (write-family receipts are
+  path-only, so an edit sweep hashes identically while doing real work).
+
+- **A pushed tool result carries its tool name.** `ChatMessage::tool` drops
+  the name and every engine push went through it, so a persisted Tool row
+  could not attribute its result inside a parallel block.
+  `push_tool_result` now reads the name from the issuing Assistant's
+  `tool_calls`.
+
+- **A rollback's injected message carries the synthetic marker**, so
+  machine-composed text never sits on the user's seat.
+
 ### Fixed
 - Churn window closes with a history replacement: a `CompactionKind::Reset`
   now re-arms the per-session window, so a re-read the rotated history itself
