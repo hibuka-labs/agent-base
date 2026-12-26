@@ -4,7 +4,7 @@ exclude = ["fuzz"]
 
 [package]
 name = "agent-base"
-version = "0.16.4"
+version = "0.16.5"
 edition = "2024"
 description = "A lightweight Agent Runtime Kernel for building AI agents in Rust"
 license = "MIT OR Apache-2.0"
@@ -14,7 +14,7 @@ keywords = ["agent", "ai", "llm", "runtime", "tool-calling"]
 categories = ["development-tools", "asynchronous"]
 
 [dependencies]
-agent-types = { version = "0.9.3" , path = "crates/agent-types"}
+agent-types = { version = "0.9.3" }
 anyhow = "1"
 llm-trait = { version = "0.3.1" }
 llm-unified = { version = "0.3.3" }
@@ -62,3 +62,4 @@ harness = false
 # The release script strips this section (publish resolves from crates.io).
 # Restored after each release so the sibling checkouts stay visible: a local
 # change in a family crate must reach phimint without a publish.
+
