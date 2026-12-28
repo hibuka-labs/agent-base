@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-28
+
+### Added
+
+- **`ToolSearch::set_defs` and `ToolRegistry::tool_defs`.** The dispatch
+  layer can read the tool definitions a face exposes and hand a prepared
+  set back, so a host can mount aliases and hidden names without
+  rebuilding the registry from scratch.
+
+### Fixed
+
+- **The opener answers from the registry catalog.** A resident tool now
+  says "already mounted", never "not mountable".
+
 ## [0.16.5] - 2026-12-26
 
 ### Fixed
