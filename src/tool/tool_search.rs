@@ -5,13 +5,16 @@
 //! The tool hands back the full wire definition — description and schema — so
 //! the next call is made against the real shape and not a guess from the name.
 //!
-//! **Why it holds its own definitions instead of the registry.** Looking the
+//! **Why it reads the shared catalog instead of the registry.** Looking the
 //! tool up live would mean taking the registry lock from inside a call, which
 //! is the pattern that deadlocked before (`ToolEngine::tools_handle`'s docs).
-//! The candidate list is fixed at build time and is the same list the roster is
-//! rendered from, so the two cannot drift.
+//! The catalog ([`ToolRegistry::tool_defs`](super::ToolRegistry::tool_defs))
+//! is filled as tools register — every name with its exposure, resident tools
+//! included — so this opener can say "already mounted" for the tools the
+//! model already has and never answers "not mountable" about a name that
+//! exists (session 20261226_d7fc5a74: `Edit` read as missing while it was
+//! mounted the whole session).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,75 +22,69 @@ use serde_json::{Value, json};
 
 use crate::types::{AgentError, AgentResult};
 
-use super::{Content, Tool, ToolActivation, ToolContext, ToolExposure};
+use super::{Content, SharedToolDefs, Tool, ToolActivation, ToolContext, ToolExposure};
 
 /// Opens one of the tools the roster names but does not mount.
 pub struct ToolSearch {
     activation: ToolActivation,
-    /// Tool name -> the definition the model will get once it is open.
-    candidates: HashMap<String, (ToolExposure, Value)>,
-    /// The registry's shared deferred-definition catalog ([`ToolRegistry::deferred_defs`](super::ToolRegistry::deferred_defs)).
+    /// The registry's shared wire catalog
+    /// ([`ToolRegistry::tool_defs`](super::ToolRegistry::tool_defs)): name ->
+    /// (effective exposure, rendered definition).
     ///
     /// Tools can register long after this opener is built (a factory inside
-    /// `build`, a plugin, a product's late mount). The catalog fills itself as
-    /// they land, so a roster name stays openable no matter when its tool
-    /// arrived. Set once after build; `None` in tests with no registry.
-    late: std::sync::OnceLock<Arc<std::sync::RwLock<HashMap<String, Value>>>>,
+    /// `build`, a plugin, a product's late mount), and resident tools are no
+    /// different — the catalog fills itself as everything lands, so every name
+    /// gets a truthful verdict no matter when its tool arrived. Set once after
+    /// build; `None` in tests with no registry.
+    defs: std::sync::OnceLock<SharedToolDefs>,
 }
 
 impl ToolSearch {
-    /// `candidates` is every tool this can open — the same list the roster is
-    /// rendered from. Keeping one list is what stops the two from drifting.
-    pub fn new(
-        activation: ToolActivation,
-        candidates: Vec<(String, ToolExposure, Value)>,
-    ) -> Arc<Self> {
+    /// The opener is wired to the registry's shared catalog after build
+    /// ([`Self::set_defs`]); until then it knows no names.
+    pub fn new(activation: ToolActivation) -> Arc<Self> {
         Arc::new(Self {
             activation,
-            candidates: candidates
-                .into_iter()
-                .map(|(name, exposure, def)| (name, (exposure, def)))
-                .collect(),
-            late: std::sync::OnceLock::new(),
+            defs: std::sync::OnceLock::new(),
         })
     }
 
-    /// Hand this opener the registry's shared deferred-definition catalog so
-    /// tools registered after [`Self::new`] become openable too. Idempotent;
-    /// the first call wins.
-    pub fn set_deferred_defs(&self, defs: Arc<std::sync::RwLock<HashMap<String, Value>>>) {
-        let _ = self.late.set(defs);
+    /// Hand this opener the registry's shared wire catalog so every name —
+    /// resident, deferred, or late — gets a truthful answer. Idempotent; the
+    /// first call wins.
+    pub fn set_defs(&self, defs: SharedToolDefs) {
+        let _ = self.defs.set(defs);
     }
 
-    /// Candidates first (the build-time truth), then the late catalog (always
-    /// `Deferred`: a late tool only exists because its name was deferred).
+    /// The catalog is the one source of truth. Hand-fed candidate lists are
+    /// how a resident tool once read as "not mountable" (session
+    /// 20261226_d7fc5a74): they never carried resident names.
     fn lookup(&self, name: &str) -> Option<(ToolExposure, Value)> {
-        if let Some(hit) = self.candidates.get(name) {
-            return Some(hit.clone());
-        }
-        let defs = self.late.get()?;
-        let def = defs
-            .read()
-            .expect("deferred-defs lock poisoned")
+        let defs = self.defs.get()?;
+        defs.read()
+            .expect("tool-defs lock poisoned")
             .get(name)
-            .cloned()?;
-        Some((ToolExposure::Deferred, def))
+            .cloned()
     }
 
-    /// Names in sorted order, for the error message a wrong guess deserves —
-    /// the union of the build-time candidates and whatever has registered late.
-    fn candidate_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.candidates.keys().cloned().collect();
-        if let Some(defs) = self.late.get() {
-            let defs = defs.read().expect("deferred-defs lock poisoned");
-            for name in defs.keys() {
-                if !names.contains(name) {
-                    names.push(name.clone());
+    /// Every known name split by what the model can do with it, sorted;
+    /// `Hidden` names stay out of the listing — internal plumbing is not in
+    /// the roster.
+    fn known_by_exposure(&self) -> (Vec<String>, Vec<String>) {
+        let mut direct = Vec::new();
+        let mut openable = Vec::new();
+        if let Some(defs) = self.defs.get() {
+            for (name, (exposure, _)) in defs.read().expect("tool-defs lock poisoned").iter() {
+                match exposure {
+                    ToolExposure::Direct => direct.push(name.clone()),
+                    ToolExposure::Deferred => openable.push(name.clone()),
+                    ToolExposure::Hidden => {}
                 }
             }
         }
-        names.sort_unstable();
-        names
+        direct.sort_unstable();
+        openable.sort_unstable();
+        (direct, openable)
     }
 }
 
@@ -106,13 +103,14 @@ impl Tool for ToolSearch {
          to open a whole group in one call (a family like the browser set arrives together,\n\
          one round trip instead of N). The result is each tool's full description and\n\
          argument schema, and from your next turn on they are callable exactly like any\n\
-         tool already in your list — until the next window rotation, when the face resets\n\
-         (a tool with an open handle keeps its slot until the handle closes; an idle tool\n\
-         drops back to the roster after a while). Reopening is cheap, so open what the work\n\
-         needs and use it as often as you need.\n\
-         A name that is not mountable comes back with the ones that are. A name that is\n\
-         already mounted comes back saying so. Do not open a capability on the chance it\n\
-         comes in handy: every mounted tool is sent on every later request."
+         tool already in your list. Tools you opened this way drop back to the roster at\n\
+         the next window rotation (a tool with an open handle keeps its slot until the\n\
+         handle closes; an idle tool drops back after a while) — tools already in your\n\
+         list never drop and never need reopening.\n\
+         A name that is already mounted comes back saying so. A name that does not exist\n\
+         comes back listing the tools that do, always-on and openable. Do not open a\n\
+         capability on the chance it comes in handy: every mounted tool is sent on every\n\
+         later request."
     }
 
     fn schema(&self) -> Value {
@@ -190,9 +188,19 @@ impl ToolSearch {
     /// these sections joined.
     fn resolve_one(&self, name: &str) -> String {
         let Some((exposure, definition)) = self.lookup(name) else {
+            let (direct, openable) = self.known_by_exposure();
+            let list = |names: &[String]| {
+                if names.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    names.join(", ")
+                }
+            };
             return format!(
-                "No tool named `{name}` is mountable. Mountable names: {}.",
-                self.candidate_names().join(", ")
+                "No tool named `{name}`. Tools you can call now: {}. Tools you can open \
+                 with `ToolSearch`: {}.",
+                list(&direct),
+                list(&openable)
             );
         };
         match exposure {
@@ -222,7 +230,7 @@ mod tests {
 
     use super::*;
     use crate::engine::EventBus;
-    use crate::tool::ExecClock;
+    use crate::tool::{ExecClock, ToolRegistry};
     use crate::types::SessionId;
     use serde_json::json;
 
@@ -242,35 +250,67 @@ mod tests {
         }
     }
 
-    fn registry_free_tool() -> (ToolSearch, ToolActivation) {
+    /// A minimal registered tool. The tests drive the real registry path
+    /// (`register_arc`/`defer`) and the registry's shared catalog — hand-fed
+    /// candidate lists are exactly what hid the resident-tool bug (session
+    /// 20261226_d7fc5a74: `ToolSearch {"name":"Edit"}` answered "not
+    /// mountable" while Edit was mounted the whole session).
+    struct Stub {
+        name: &'static str,
+        blurb: &'static str,
+        exposure: ToolExposure,
+    }
+
+    #[async_trait]
+    impl Tool for Stub {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn description(&self) -> &'static str {
+            self.blurb
+        }
+        fn schema(&self) -> Value {
+            json!({"type": "object", "properties": {"url": {"type": "string"}}})
+        }
+        fn exposure(&self) -> ToolExposure {
+            self.exposure.clone()
+        }
+        async fn call(&self, _args: &Value, _ctx: &ToolContext) -> AgentResult<Vec<Content>> {
+            Ok(vec![Content::text("stub")])
+        }
+    }
+
+    /// Production shape: tools land in a [`ToolRegistry`], the opener reads
+    /// the registry's shared catalog, and nothing is hand-fed.
+    fn registry_backed_tool() -> (ToolSearch, ToolActivation, ToolRegistry) {
+        let mut registry = ToolRegistry::default();
+        registry.register(Stub {
+            name: "Edit",
+            blurb: "Edit a file in place.",
+            exposure: ToolExposure::Direct,
+        });
+        registry.register(Stub {
+            name: "always_here",
+            blurb: "Always on the wire.",
+            exposure: ToolExposure::Direct,
+        });
+        registry.register(Stub {
+            name: "browser_navigate",
+            blurb: "Open a URL in the browser.",
+            exposure: ToolExposure::Direct,
+        });
+        registry.defer("browser_navigate");
+        registry.register(Stub {
+            name: "internal",
+            blurb: "Internal plumbing.",
+            exposure: ToolExposure::Hidden,
+        });
         let activation = ToolActivation::new();
-        let tool = ToolSearch::new(
-            activation.clone(),
-            vec![
-                (
-                    "browser_navigate".to_string(),
-                    ToolExposure::Deferred,
-                    json!({
-                        "name": "browser_navigate",
-                        "description": "Open a URL in the browser.",
-                        "parameters": {"type": "object", "properties": {"url": {"type": "string"}}},
-                    }),
-                ),
-                (
-                    "always_here".to_string(),
-                    ToolExposure::Direct,
-                    json!({"name": "always_here"}),
-                ),
-                (
-                    "internal".to_string(),
-                    ToolExposure::Hidden,
-                    json!({"name": "internal"}),
-                ),
-            ],
-        );
+        let tool = ToolSearch::new(activation.clone());
+        tool.set_defs(registry.tool_defs());
         // `ToolSearch::new` returns Arc; unwrap for the tests to own the value.
         let tool = Arc::try_unwrap(tool).ok().expect("single owner in tests");
-        (tool, activation)
+        (tool, activation, registry)
     }
 
     async fn call(tool: &ToolSearch, args: Value) -> String {
@@ -291,7 +331,7 @@ mod tests {
     /// new. seam=roster -> request; no_claim=that the model will read it.
     #[tokio::test]
     async fn opening_a_tool_mounts_it_and_hands_back_its_shape() {
-        let (tool, activation) = registry_free_tool();
+        let (tool, activation, _registry) = registry_backed_tool();
         let out = call(&tool, json!({"name": "browser_navigate"})).await;
         assert!(
             activation.is_active("browser_navigate"),
@@ -311,12 +351,20 @@ mod tests {
     /// that the list is the only way to discover names.
     #[tokio::test]
     async fn an_unknown_name_is_refused_with_the_real_ones() {
-        let (tool, _activation) = registry_free_tool();
+        let (tool, _activation, _registry) = registry_backed_tool();
         let out = call(&tool, json!({"name": "browser_nav"})).await;
         assert!(out.contains("No tool named `browser_nav`"), "{out}");
         assert!(
             out.contains("browser_navigate"),
             "the answer must name the tool it meant: {out}"
+        );
+        assert!(
+            out.contains("always_here"),
+            "and the always-on tools it can call right now: {out}"
+        );
+        assert!(
+            !out.contains("internal"),
+            "internal tools are not in the roster and must not be listed: {out}"
         );
     }
 
@@ -326,7 +374,7 @@ mod tests {
     /// seam=exposure policy; no_claim=that no other path reaches a hidden tool.
     #[tokio::test]
     async fn an_internal_tool_cannot_be_mounted() {
-        let (tool, activation) = registry_free_tool();
+        let (tool, activation, _registry) = registry_backed_tool();
         let out = call(&tool, json!({"name": "internal"})).await;
         assert!(out.contains("not mountable"), "{out}");
         assert!(!activation.is_active("internal"), "and nothing was opened");
@@ -339,24 +387,47 @@ mod tests {
     /// where the tool was unmounted by other means.
     #[tokio::test]
     async fn opening_twice_is_reported_as_already_mounted() {
-        let (tool, _activation) = registry_free_tool();
+        let (tool, _activation, _registry) = registry_backed_tool();
         call(&tool, json!({"name": "browser_navigate"})).await;
         let out = call(&tool, json!({"name": "browser_navigate"})).await;
         assert!(out.contains("already mounted"), "{out}");
     }
 
-    /// Value: protects=the budget the roster exists to save — `Direct` tools
-    /// are already on every request, so "opening" one must not read as a win
-    /// and must not change the request; fails_when=a Direct tool is reported
-    /// mounted. why_new=the tool is new. seam=exposure policy.
+    /// Value: protects=the model's picture of its own toolset — a resident
+    /// tool rides every request and never needs opening, so asking must say
+    /// "already mounted", never "not mountable" (session 20261226_d7fc5a74:
+    /// `ToolSearch {"name":"Edit"}` answered "not mountable" and the model,
+    /// believing it had lost Edit, rewrote files through shell heredocs);
+    /// fails_when=a resident name reads as missing. why_new=the verdict was
+    /// unreachable in production — the old tests hand-fed Direct names the
+    /// build never provides. seam=catalog -> verdict.
     #[tokio::test]
     async fn an_already_mounted_tool_is_said_to_be() {
-        let (tool, activation) = registry_free_tool();
+        let (tool, activation, _registry) = registry_backed_tool();
         let out = call(&tool, json!({"name": "always_here"})).await;
         assert!(out.contains("already mounted"), "{out}");
         assert!(
+            !out.contains("not mountable"),
+            "a resident tool must never read as missing: {out}"
+        );
+        assert!(
             !activation.is_active("always_here"),
             "a Direct tool needs no activation entry"
+        );
+    }
+
+    /// Value: protects=the catalog's claim to be the truth — a name that was
+    /// removed (a face trim, a plugin unload) must stop being offered, or the
+    /// opener sells a mount that cannot arrive; fails_when=a removed name    /// still answers with a definition. why_new=the catalog now holds every
+    /// registered tool. seam=registry -> catalog.
+    #[tokio::test]
+    async fn a_removed_tool_is_no_longer_offered() {
+        let (tool, _activation, mut registry) = registry_backed_tool();
+        registry.remove("browser_navigate");
+        let out = call(&tool, json!({"name": "browser_navigate"})).await;
+        assert!(
+            out.contains("No tool named `browser_navigate`"),
+            "a removed name must read as gone: {out}"
         );
     }
 
@@ -370,13 +441,15 @@ mod tests {
     /// should be late.
     #[tokio::test]
     async fn a_late_registered_deferred_tool_is_openable() {
-        let (tool, activation) = registry_free_tool();
-        let catalog: Arc<std::sync::RwLock<HashMap<String, Value>>> = Default::default();
-        catalog.write().unwrap().insert(
-            "CloseAgent".to_string(),
-            json!({"name": "CloseAgent", "description": "Close a sub-agent."}),
-        );
-        tool.set_deferred_defs(catalog);
+        let (tool, activation, mut registry) = registry_backed_tool();
+        // Same timing as the incident: the mark and the registration both
+        // land after the opener was built.
+        registry.defer("CloseAgent");
+        registry.register(Stub {
+            name: "CloseAgent",
+            blurb: "Close a sub-agent.",
+            exposure: ToolExposure::Direct,
+        });
         let out = call(&tool, json!({"name": "CloseAgent"})).await;
         assert!(
             activation.is_active("CloseAgent"),
@@ -395,7 +468,7 @@ mod tests {
     /// why_new=the tool is new. seam=args.
     #[tokio::test]
     async fn a_missing_name_says_what_is_missing() {
-        let (tool, _activation) = registry_free_tool();
+        let (tool, _activation, _registry) = registry_backed_tool();
         let err = tool.call(&json!({}), &test_context()).await;
         let msg = format!("{:?}", err.expect_err("no name is an error"));
         assert!(
@@ -410,13 +483,13 @@ mod tests {
     /// why_new=the batch form is new (D4). seam=roster -> request.
     #[tokio::test]
     async fn a_batch_of_names_opens_the_whole_group_in_one_call() {
-        let (tool, activation) = registry_free_tool();
-        let catalog: Arc<std::sync::RwLock<HashMap<String, Value>>> = Default::default();
-        catalog.write().unwrap().insert(
-            "CloseAgent".to_string(),
-            json!({"name": "CloseAgent", "description": "Close a sub-agent."}),
-        );
-        tool.set_deferred_defs(catalog);
+        let (tool, activation, mut registry) = registry_backed_tool();
+        registry.defer("CloseAgent");
+        registry.register(Stub {
+            name: "CloseAgent",
+            blurb: "Close a sub-agent.",
+            exposure: ToolExposure::Direct,
+        });
         let out = call(&tool, json!({"names": ["browser_navigate", "CloseAgent"]})).await;
         assert!(
             activation.is_active("browser_navigate"),
@@ -440,7 +513,7 @@ mod tests {
     /// quietly. why_new=the union is new.
     #[tokio::test]
     async fn name_and_names_are_exactly_one_of() {
-        let (tool, _activation) = registry_free_tool();
+        let (tool, _activation, _registry) = registry_backed_tool();
         let err = tool
             .call(
                 &json!({"name": "browser_navigate", "names": ["CloseAgent"]}),
@@ -461,7 +534,7 @@ mod tests {
     /// through. fails_when=the seal is dropped. why_new=the union is new.
     #[test]
     fn the_schema_seals_the_name_union() {
-        let (tool, _activation) = registry_free_tool();
+        let (tool, _activation, _registry) = registry_backed_tool();
         let schema = tool.schema();
         assert_eq!(schema["additionalProperties"], json!(false));
         let branches = schema["anyOf"].as_array().expect("sealed with anyOf");

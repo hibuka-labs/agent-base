@@ -495,6 +495,11 @@ pub fn render_tool_definition(tool: &dyn Tool, purpose: Option<&PurposePolicy>) 
 
 pub(crate) type ToolRef = Arc<dyn Tool>;
 
+/// The opener's view of the registry: name -> (effective exposure, rendered
+/// definition). Shared across registry clones and filled as tools register,
+/// remove, or change exposure — see [`ToolRegistry::tool_defs`].
+pub type SharedToolDefs = Arc<std::sync::RwLock<HashMap<String, (ToolExposure, Value)>>>;
+
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: HashMap<String, ToolRef>,
@@ -504,14 +509,19 @@ pub struct ToolRegistry {
     /// registration order irrelevant: some tools are registered directly, some
     /// arrive from a factory at build time, some come from plugins.
     deferred: HashSet<String>,
-    /// Rendered definitions of deferred-marked tools — shared across registry
-    /// clones, fed by [`Self::defer`] and [`Self::register_arc`].
+    /// Rendered definition + effective exposure of every registered tool —
+    /// shared across registry clones, fed by [`Self::register_arc`],
+    /// [`Self::defer`] and [`Self::remove`].
     ///
-    /// A tool can register long after the roster was rendered (a factory at
-    /// build time, a plugin, a product's late mount). Its definition lands
-    /// here the moment it appears, so [`crate::tool::ToolSearch`] can serve
-    /// it on open without ever holding the registry lock inside a call.
-    deferred_defs: Arc<std::sync::RwLock<HashMap<String, Value>>>,
+    /// This is the one truth [`crate::tool::ToolSearch`] answers from. A tool
+    /// can register long after the roster was rendered (a factory at build
+    /// time, a plugin, a product's late mount), and resident tools were never
+    /// candidates at all — session 20261226_d7fc5a74 had `ToolSearch` answer
+    /// "not mountable" about a resident tool that was mounted the whole time.
+    /// The catalog lands the moment a tool appears, so the opener gives every
+    /// name a truthful verdict without ever holding the registry lock inside a
+    /// call.
+    tool_defs: SharedToolDefs,
     /// Purpose-injection verdict per tool (C-domain §3.1). `None` = the
     /// kernel injects nothing (a product that never classifies keeps its
     /// wire untouched).
@@ -578,15 +588,21 @@ impl ToolRegistry {
     pub fn register_arc(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.name().to_string();
         let deferred = self.deferred.contains(&name);
-        if deferred {
-            self.deferred_defs
-                .write()
-                .expect("deferred-defs lock poisoned")
-                .insert(
-                    name.clone(),
+        let exposure = if deferred || tool.exposure() == ToolExposure::Deferred {
+            ToolExposure::Deferred
+        } else {
+            tool.exposure()
+        };
+        self.tool_defs
+            .write()
+            .expect("tool-defs lock poisoned")
+            .insert(
+                name.clone(),
+                (
+                    exposure,
                     render_tool_definition(tool.as_ref(), self.purpose_policy.as_ref()),
-                );
-        }
+                ),
+            );
         let tool = if deferred && tool.exposure() != ToolExposure::Deferred {
             Arc::new(DeferredTool::new(tool)) as ToolRef
         } else {
@@ -606,9 +622,14 @@ impl ToolRegistry {
         self.purpose_policy.as_ref()
     }
 
-    /// Remove a tool from the registry by name.
+    /// Remove a tool from the registry by name — and from the shared catalog,
+    /// so [`crate::tool::ToolSearch`] stops offering a name that is gone.
     pub fn remove(&mut self, name: &str) {
         self.tools.remove(name);
+        self.tool_defs
+            .write()
+            .expect("tool-defs lock poisoned")
+            .remove(name);
     }
 
     pub fn get(&self, name: &str) -> Option<ToolRef> {
@@ -624,10 +645,13 @@ impl ToolRegistry {
         self.deferred.insert(name.to_string());
         let inner = self.tools.get(name)?;
         let definition = render_tool_definition(inner.as_ref(), self.purpose_policy.as_ref());
-        self.deferred_defs
+        self.tool_defs
             .write()
-            .expect("deferred-defs lock poisoned")
-            .insert(name.to_string(), definition.clone());
+            .expect("tool-defs lock poisoned")
+            .insert(
+                name.to_string(),
+                (ToolExposure::Deferred, definition.clone()),
+            );
         if inner.exposure() != ToolExposure::Deferred {
             let wrapped = Arc::new(DeferredTool::new(inner.clone())) as ToolRef;
             self.tools.insert(name.to_string(), wrapped);
@@ -635,12 +659,13 @@ impl ToolRegistry {
         Some(definition)
     }
 
-    /// The shared deferred-definition catalog: name -> rendered definition,
-    /// filled whenever a deferred-marked tool is (or becomes) registered.
-    /// Hand it to [`crate::tool::ToolSearch`] so late registrations stay
-    /// openable — see the field docs for why it is shared and not a copy.
-    pub fn deferred_defs(&self) -> Arc<std::sync::RwLock<HashMap<String, Value>>> {
-        Arc::clone(&self.deferred_defs)
+    /// The shared wire catalog: name -> (effective exposure, rendered
+    /// definition), filled whenever a tool is (or becomes) registered and
+    /// dropped when it is removed. Hand it to [`crate::tool::ToolSearch`] so
+    /// every name — resident, deferred, or late — gets a truthful answer; see
+    /// the field docs for why it is shared and not a copy.
+    pub fn tool_defs(&self) -> SharedToolDefs {
+        Arc::clone(&self.tool_defs)
     }
 
     pub fn definitions(&self) -> Vec<Value> {
