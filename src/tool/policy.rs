@@ -383,7 +383,10 @@ mod tests {
                 .unwrap()
                 .push(format!("after:{}", self.name));
             match self.after_err {
-                Some(msg) => Err(crate::types::AgentError::ToolBlocked(msg.to_string())),
+                Some(msg) => Err(crate::types::AgentError::ToolBlocked {
+                    tool: self.name.to_string(),
+                    msg: msg.to_string(),
+                }),
                 None => Ok(()),
             }
         }

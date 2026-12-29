@@ -870,7 +870,7 @@ fn an_unopened_deferred_tool_refuses_the_call_with_the_reopen_narrative() {
     let msg = format!("{err:?}");
     assert!(msg.contains("ToolSearch"), "naming the way back: {msg}");
     assert!(
-        msg.contains("still available"),
+        msg.contains("reopening is cheap"),
         "and the reassurance: {msg}"
     );
 

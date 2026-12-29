@@ -126,6 +126,10 @@ fn failing_tool_names(tool_calls: &[(String, String, String)], error: &AgentErro
     match error {
         AgentError::ToolArgsInvalid { name, .. } => vec![name.clone()],
         AgentError::ToolExecution { name, .. } => vec![name.clone()],
+        // A blocked call is one named call — its batch-mates ran and their
+        // results stand; listing them here once read as "all failed" and the
+        // model re-issued side-effectful calls (session 20261214_f6ea33f0).
+        AgentError::ToolBlocked { tool, .. } => vec![tool.clone()],
         _ => tool_calls.iter().map(|(_, n, _)| n.clone()).collect(),
     }
 }

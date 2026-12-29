@@ -42,8 +42,11 @@ pub enum AgentError {
     #[error("Tool call rejected by approval: {tool_name}")]
     ApprovalDenied { tool_name: String },
 
-    #[error("Tool call blocked: {0}")]
-    ToolBlocked(String),
+    /// A pipeline `ToolPolicy` denied the call (and said why). Carries the
+    /// tool name so a failed turn can name the call that was blocked —
+    /// never the batch-mates that ran (their results stand).
+    #[error("Tool call blocked: {msg}")]
+    ToolBlocked { tool: String, msg: String },
 
     #[error("Session {0} not found")]
     SessionNotFound(u64),

@@ -86,7 +86,10 @@ impl ToolExecutionPipeline for DefaultPipeline {
             match policy.before_call(tool.name(), args, ctx)? {
                 ToolDecision::Proceed => std::borrow::Cow::Borrowed(args),
                 ToolDecision::Block(msg) => {
-                    return Err(AgentError::ToolBlocked(msg));
+                    return Err(AgentError::ToolBlocked {
+                        tool: tool.name().to_string(),
+                        msg,
+                    });
                 }
                 ToolDecision::Modify(modified) => std::borrow::Cow::Owned(modified),
             }
@@ -340,14 +343,17 @@ mod tests {
         }
         fn before_call(
             &self,
-            _name: &str,
+            name: &str,
             _args: &Value,
             _ctx: &ToolContext,
         ) -> AgentResult<ToolDecision> {
             self.before_count
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.fail_before {
-                return Err(AgentError::ToolBlocked("before_call denied".into()));
+                return Err(AgentError::ToolBlocked {
+                    tool: name.to_string(),
+                    msg: "before_call denied".into(),
+                });
             }
             Ok(ToolDecision::Proceed)
         }

@@ -558,10 +558,13 @@ impl ToolRegistry {
         if !self.tools.contains_key(name)
             && let Some(new_name) = self.renames.get(name)
         {
-            return Err(crate::types::AgentError::ToolBlocked(format!(
-                "`{name}` was renamed to `{new_name}` — call `{new_name}` instead \
-                 (load it with `ToolSearch` first if it is not on your list)."
-            )));
+            return Err(crate::types::AgentError::ToolBlocked {
+                tool: name.to_string(),
+                msg: format!(
+                    "`{name}` was renamed to `{new_name}` — call `{new_name}` instead \
+                     (load it with `ToolSearch` first if it is not on your list)."
+                ),
+            });
         }
         let Some(activation) = &self.activation else {
             return Ok(());
@@ -570,11 +573,14 @@ impl ToolRegistry {
             return Ok(()); // not-found takes its own path
         };
         if tool.exposure() == ToolExposure::Deferred && !activation.is_active(name) {
-            return Err(crate::types::AgentError::ToolBlocked(format!(
-                "`{name}` is named in the roster but not mounted — open it first with \
-                 `ToolSearch`. It is still available: the face resets at a window \
-                 rotation and idle tools drop back to the roster, and reopening is cheap."
-            )));
+            return Err(crate::types::AgentError::ToolBlocked {
+                tool: name.to_string(),
+                msg: format!(
+                    "`{name}` is named in the roster but not mounted — open it first with \
+                     `ToolSearch`. It is still available: the face resets at a window \
+                     rotation and idle tools drop back to the roster, and reopening is cheap."
+                ),
+            });
         }
         Ok(())
     }
