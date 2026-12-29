@@ -4,7 +4,7 @@ exclude = ["fuzz"]
 
 [package]
 name = "agent-base"
-version = "0.17.0"
+version = "0.17.1"
 edition = "2024"
 description = "A lightweight Agent Runtime Kernel for building AI agents in Rust"
 license = "MIT OR Apache-2.0"
