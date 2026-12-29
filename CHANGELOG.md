@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-29
+
+### Fixed
+
+- **A blocked tool call is attributed to that one call, not its batch-mates.**
+  `AgentError::ToolBlocked` now carries the tool name (`{ tool, msg }`), and
+  the executor's failed-calls list names only the blocked call — the batch
+  results that did run stand. Previously a policy block fell through to the
+  batch list and the model read its own valid results as failed and
+  re-issued side-effectful calls (session 20261214_f6ea33f0).
+
 ## [0.17.0] - 2026-12-28
 
 ### Added
