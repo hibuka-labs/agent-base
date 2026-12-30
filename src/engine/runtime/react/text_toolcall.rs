@@ -14,13 +14,15 @@
 //! The leaked markup is often more complete than the truncated native
 //! arguments (it carries the model's original intent), so the truncation
 //! guard can salvage the call from here before discarding it. The parser
-//! recognizes only the two observed shapes: the parameter-markup style
-//! (closing tag optional) and the Hermes JSON style
+//! recognizes only the observed shapes: the parameter-markup style
+//! (closing tag optional), the Hermes JSON style, and the MiniMax native
+//! `invoke` style (session 20261230_083d7cee — see `harvest_minimax`)
 //! (`<tool_call>{"name":…,"arguments":…}</tool_call>`).
 //!
 //! Known limitation: a `<parameter=` literal appearing again inside a
 //! parameter value is cut off early; an incomplete JSON-style block
-//! (JSON parse failure) cannot be recovered.
+//! (JSON parse failure) cannot be recovered; a MiniMax parameter value
+//! containing a real tag-shaped literal is cut at it.
 
 use serde_json::Value;
 
@@ -223,6 +225,184 @@ fn parse_block(body: &str) -> Option<HarvestedCall> {
         cursor = &value_part[value_len..];
     }
     Some(HarvestedCall { name, params })
+}
+
+// ── MiniMax native `invoke` markup (session 20261230_083d7cee) ────────────
+
+/// Separator token MiniMax-M3.1-Flash puts between every tag of a native
+/// call block, verbatim from the content-channel leak.
+const MINIMAX_SEP: &str = "]\u{3c}]minimax\u{5b}\u{3e}\u{5b}";
+/// Block opener — the tag carries `name="NAME"` after it.
+const INVOKE_OPEN: &str = "\u{3c}invoke";
+const INVOKE_CLOSE: &str = "\u{3c}/invoke>";
+
+/// Scan text for MiniMax native call blocks and parse each one; blocks that
+/// cannot be parsed are silently skipped (same contract as [`harvest`]).
+///
+/// Observed shape (session 20261230_083d7cee): `SEP` + `invoke` opener with a
+/// `name="…"` attribute, then one `<key>value` parameter per field, each
+/// closed by a matching-or-drifting closer, block closed by the `invoke`
+/// closer. The model closes the last parameter with a `description` closer
+/// (the emission bug that broke the provider's envelope conversion), so
+/// closers here are skipped by name — only openers name a parameter.
+pub fn harvest_minimax(text: &str) -> Vec<HarvestedCall> {
+    // Separators are pure noise around tags; strip them so tag scanning sees
+    // only the markup. A separator literal inside a parameter value is not an
+    // observed shape and is treated as noise (documented limitation).
+    let stripped = text.replace(MINIMAX_SEP, "");
+    let mut out = Vec::new();
+    let mut rest: &str = &stripped;
+    while let Some(start) = rest.find(INVOKE_OPEN) {
+        let after = &rest[start + INVOKE_OPEN.len()..];
+        // Block body: up to the closing tag, the next block's start, or the
+        // end of the text (leaked blocks are often cut off).
+        let body_len = after
+            .find(INVOKE_CLOSE)
+            .map(|i| i + INVOKE_CLOSE.len())
+            .or_else(|| after.find(INVOKE_OPEN))
+            .unwrap_or(after.len());
+        if body_len == 0 {
+            break; // Defensive: impossible path, avoid an infinite loop
+        }
+        if let Some(call) = parse_minimax_block(&after[..body_len]) {
+            out.push(call);
+        }
+        rest = &after[body_len..];
+    }
+    out
+}
+
+fn parse_minimax_block(body: &str) -> Option<HarvestedCall> {
+    let body = body.strip_suffix(INVOKE_CLOSE).unwrap_or(body);
+    // Function name: `name="NAME"` (single quotes tolerated).
+    let eq = body.find("name=")?;
+    let rest = &body[eq + "name=".len()..];
+    let quote = rest.chars().next()?;
+    let (name_raw, after_name) = if quote == '"' || quote == '\'' {
+        let end = rest[1..].find(quote)?;
+        (&rest[1..1 + end], &rest[1 + end + 1..])
+    } else {
+        let end = rest.find(['>', ' '])?;
+        (&rest[..end], &rest[end..])
+    };
+    let name = name_raw.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    // Parameters region starts after the opener's '>'.
+    let gt = after_name.find('>')?;
+    let mut cursor = &after_name[gt + 1..];
+    let mut params = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(lt) = cursor.find('<') {
+        let Some(gt) = cursor[lt..].find('>') else {
+            break;
+        };
+        let tag = cursor[lt + 1..lt + gt].trim();
+        let after_tag = &cursor[lt + gt + 1..];
+        if tag.starts_with('/') {
+            // Closer — the observed emission drifts on closer names, so a
+            // closer is just a value boundary here.
+            cursor = after_tag;
+            continue;
+        }
+        if tag.is_empty() || !tag.chars().all(is_tag_name_char) {
+            // Not a real tag — the '<' is value content (e.g. `x < y`).
+            cursor = &cursor[lt + 1..];
+            continue;
+        }
+        let key = tag.to_string();
+        // Value ends at the next real tag; the end of the block otherwise.
+        let value_len = next_tag_start(after_tag).unwrap_or(after_tag.len());
+        let value = after_tag[..value_len].trim().to_string();
+        if seen.insert(key.clone()) {
+            params.push((key, value));
+        }
+        cursor = &after_tag[value_len..];
+    }
+    Some(HarvestedCall { name, params })
+}
+
+fn is_tag_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Offset of the next real tag start ('<' opening a bare-identifier opener or
+/// any closer) in `s`, scanning past '<' characters that are value content.
+fn next_tag_start(s: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(rel) = s[from..].find('<') {
+        let lt = from + rel;
+        let gt = s[lt..].find('>')?;
+        let tag = s[lt + 1..lt + gt].trim();
+        if tag.starts_with('/') || (!tag.is_empty() && tag.chars().all(is_tag_name_char)) {
+            return Some(lt);
+        }
+        from = lt + 1;
+    }
+    None
+}
+
+/// All recoverable calls of both grammars, in text order.
+pub fn harvest_all(text: &str) -> Vec<HarvestedCall> {
+    let mut calls = harvest(text);
+    calls.extend(harvest_minimax(text));
+    calls
+}
+
+/// Recover tool calls leaked into the text channel — but only when the text
+/// is *nothing but* leaked markup.
+///
+/// The observed provider drops (session 20261230_083d7cee) arrive as a
+/// 100%-markup text with zero prose: the model emitted a call, the envelope
+/// failed to convert it, and the block fell into `content`. Prose around the
+/// blocks means the model may be *quoting* the format (a pasted example, a
+/// tutorial answer) — executing that would run whatever the paste carried, so
+/// the caller must keep the old fall-through there.
+pub fn harvest_pure_markup(text: &str) -> Option<Vec<HarvestedCall>> {
+    if !is_pure_markup(text) {
+        return None;
+    }
+    let calls = harvest_all(text);
+    if calls.is_empty() { None } else { Some(calls) }
+}
+
+/// True when `text` contains only tool-call markup blocks, MiniMax
+/// separators, and whitespace — no prose at all.
+pub fn is_pure_markup(text: &str) -> bool {
+    let mut rest = text;
+    loop {
+        let tool = rest.find(OPEN).map(|i| (i, span_end(rest, i, OPEN, CLOSE)));
+        let invoke = rest
+            .find(INVOKE_OPEN)
+            .map(|i| (i, span_end(rest, i, INVOKE_OPEN, INVOKE_CLOSE)));
+        let next = match (tool, invoke) {
+            (None, None) => break,
+            (Some(t), None) => Some(t),
+            (None, Some(i)) => Some(i),
+            (Some(t), Some(i)) => Some(if t.0 <= i.0 { t } else { i }),
+        };
+        let (start, end) = next.expect("one span is present");
+        if end <= start {
+            break; // Defensive: never loop on a zero-length span
+        }
+        rest = &rest[end..];
+    }
+    let residue = rest.replace(MINIMAX_SEP, "");
+    residue.chars().all(char::is_whitespace)
+}
+
+/// End of the block starting at `start`: the closing tag (inclusive), the
+/// next block's start, or the end of the text — the same boundaries
+/// [`harvest`] uses for block bodies.
+fn span_end(text: &str, start: usize, open: &str, close: &str) -> usize {
+    let after = &text[start + open.len()..];
+    let len = after
+        .find(close)
+        .map(|i| i + close.len())
+        .or_else(|| after.find(open))
+        .unwrap_or(after.len());
+    start + open.len() + len
 }
 
 /// Assemble the raw string parameters into an arguments JSON string according
@@ -472,5 +652,103 @@ mid<tool_call><function=a_tool><parameter=x>2</tool_call>";
         );
         // Clean input → no rewrite at all.
         assert_eq!(scrub_arguments(r#"{"a":"b"}"#), None);
+    }
+
+    // ── MiniMax native `invoke` markup (session 20261230_083d7cee) ────────
+
+    /// Build one MiniMax native call block exactly as the leak arrives:
+    /// one separator before every tag, values raw between tags. `drift_closer`
+    /// closes the LAST parameter with a `description` closer — the observed
+    /// emission bug. Built around [`MINIMAX_SEP`] (byte-verified against the
+    /// llm-proxy dump) so the sample and the parser can never disagree.
+    fn minimax_block(name: &str, params: &[(&str, &str)], drift_closer: bool) -> String {
+        let mut s = String::from(MINIMAX_SEP);
+        s.push_str(&format!("\u{3c}invoke name=\"{name}\">"));
+        for (i, (k, v)) in params.iter().enumerate() {
+            s.push_str(MINIMAX_SEP);
+            s.push_str(&format!("\u{3c}{k}>{v}"));
+            s.push_str(MINIMAX_SEP);
+            let closer = if drift_closer && i + 1 == params.len() {
+                "description"
+            } else {
+                k
+            };
+            s.push_str(&format!("\u{3c}/{closer}>"));
+        }
+        s.push_str(MINIMAX_SEP);
+        s.push_str("\u{3c}/invoke>");
+        s
+    }
+
+    /// The session's turn-7 leak (llm-proxy dump `fe9fef87-…-resp`), verbatim
+    /// values: the block whose drifting closer broke the provider's envelope
+    /// conversion and landed the whole call in `content`.
+    #[test]
+    fn minimax_drifting_closer_still_recovers_params() {
+        let text = minimax_block(
+            "Shell",
+            &[
+                (
+                    "command",
+                    "cd /Users/kangzengchen/source/buka/buka-works/demo/terminal-bench \
+                     && echo \"tasks at v4.1.0:\" && git ls-tree --name-only v4.1.0 tasks/ | wc -l",
+                ),
+                ("purpose", "Check v4.1.0 tag task inventory"),
+            ],
+            true,
+        );
+        let calls = harvest_minimax(&text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "Shell");
+        assert_eq!(calls[0].params[0].0, "command");
+        assert!(
+            calls[0].params[0]
+                .1
+                .ends_with("git ls-tree --name-only v4.1.0 tasks/ | wc -l")
+        );
+        assert_eq!(
+            calls[0].params[1],
+            ("purpose".into(), "Check v4.1.0 tag task inventory".into())
+        );
+    }
+
+    #[test]
+    fn minimax_unterminated_block_keeps_params() {
+        let text = format!(
+            "{}{}{}",
+            MINIMAX_SEP, "\u{3c}invoke name=\"Shell\">", MINIMAX_SEP
+        );
+        let text = format!("{text}\u{3c}command>echo hi");
+        let calls = harvest_minimax(&text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].params, vec![("command".into(), "echo hi".into())]);
+    }
+
+    #[test]
+    fn minimax_multiple_blocks_all_recovered() {
+        let text = format!(
+            "{}{}",
+            minimax_block("Shell", &[("command", "one")], false),
+            minimax_block("Shell", &[("command", "two")], false)
+        );
+        let calls = harvest_minimax(&text);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].params[0].1, "one");
+        assert_eq!(calls[1].params[0].1, "two");
+    }
+
+    /// Value: protects=the execution gate — only a 100%-markup text recovers;
+    /// prose around a block means the model may be quoting the format and the
+    /// caller must keep its fall-through;
+    /// fails_when=pure-markup falls through or quoted markup recovers.
+    /// why_new=the purity gate is new. seam=gate.
+    #[test]
+    fn pure_markup_gate_only_admits_markup_only_text() {
+        let block = minimax_block("Shell", &[("command", "echo hi")], true);
+        assert!(harvest_pure_markup(&block).is_some());
+        // Prose around the block — quotation, not a call.
+        assert!(harvest_pure_markup(&format!("这个格式长这样：{block} 看到了吗")).is_none());
+        // Plain prose — nothing to recover.
+        assert!(harvest_pure_markup("普通正文，没有调用。").is_none());
     }
 }

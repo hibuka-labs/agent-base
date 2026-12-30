@@ -157,7 +157,7 @@ impl<'c> ToolCallExecutor<'c> {
         // re-issue, to avoid swapping the death-spiral entry from "truncation"
         // to "missing-argument execution failure".
         if !truncated_by_limit && !invalid_indices.is_empty() {
-            let leaked = super::super::text_toolcall::harvest(&full_text);
+            let leaked = super::super::text_toolcall::harvest_all(&full_text);
             if !leaked.is_empty() {
                 let mut salvaged: Vec<usize> = Vec::new();
                 for &i in &invalid_indices {
@@ -198,6 +198,54 @@ impl<'c> ToolCallExecutor<'c> {
                 if !salvaged.is_empty() {
                     invalid_indices.retain(|i| !salvaged.contains(i));
                 }
+            }
+        }
+
+        // ── Text-channel call recovery (session 20261230_083d7cee): when the
+        // text is nothing but complete call blocks the provider's envelope
+        // failed to convert, those calls are the model's real intent alongside
+        // the native batch — the session's turn 7 silently dropped one of two
+        // sibling calls this way. Duplicates are suppressed: dual-channel
+        // emission writes the same call on both channels and it must run once
+        // (mimo v2.6-flash, session 20260923_263149bf).
+        let mut full_text = full_text;
+        if !truncated_by_limit
+            && let Some(leaked) = super::super::text_toolcall::harvest_pure_markup(&full_text)
+        {
+            let mut appended = 0usize;
+            for call in leaked {
+                let Some(schema) = self.core.tool_engine.tool_schema(&call.name).await else {
+                    continue; // unregistered name — leave to the old behavior
+                };
+                let Some(args_json) =
+                    super::super::text_toolcall::build_arguments(&call, Some(&schema))
+                else {
+                    continue; // missing required fields — do not half-run it
+                };
+                if serde_json::from_str::<Value>(&args_json)
+                    .map(|v| is_truncation_wrapper(&v))
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                if tool_calls
+                    .iter()
+                    .any(|(_, n, a)| n == &call.name && same_call_args(a, &args_json))
+                {
+                    continue; // already in the batch — run once
+                }
+                let id = format!("call_recovered_{}_{}", turn_count, tool_calls.len());
+                tool_calls.push((id, call.name.clone(), args_json));
+                appended += 1;
+            }
+            if appended > 0 {
+                tracing::info!(
+                    session_id = session_id.id,
+                    turn = turn_count,
+                    appended,
+                    "tool calls leaked into the text channel — appending to the batch  instead of dropping them"
+                );
+                full_text.clear(); // pure markup carries no prose to show
             }
         }
 
@@ -614,5 +662,17 @@ impl<'c> ToolCallExecutor<'c> {
             trace_id: None,
         });
         Ok(TurnFlow::Continue)
+    }
+}
+
+/// True when two argument payloads are the same call: JSON-equal when both
+/// parse, byte-equal otherwise (dual-channel duplicate suppression).
+fn same_call_args(a: &str, b: &str) -> bool {
+    match (
+        serde_json::from_str::<Value>(a),
+        serde_json::from_str::<Value>(b),
+    ) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
     }
 }

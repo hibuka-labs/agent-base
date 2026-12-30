@@ -238,6 +238,22 @@ impl RuntimeCore {
             follow_up_message,
         } = result;
 
+        // Text-channel call recovery (session 20261230_083d7cee): a turn whose
+        // envelope carried no tool calls but whose entire text is leaked
+        // call markup is a tool-call turn the provider failed to convert —
+        // the model's next call would otherwise be read as a final answer and
+        // end the run mid-investigation. Convert before the history push so
+        // the markup never lands as assistant prose.
+        let mut parse = parse;
+        let mut full_text = full_text;
+        if matches!(parse, ParseOutcome::Empty | ParseOutcome::Malformed)
+            && !full_text.is_empty()
+            && let Some(actions) = self.recover_text_leaked_calls(turn_ctx, &full_text).await?
+        {
+            parse = ParseOutcome::Actions(actions);
+            full_text.clear();
+        }
+
         // Push text-only assistant message (when there is no action intent).
         if !skip_push && !full_text.is_empty() && !parse.has_action_intent() {
             let reasoning = reasoning_text.clone();
@@ -722,6 +738,60 @@ impl RuntimeCore {
     }
 
     /// Finish-reason anomaly: tool_use with no parsed tool calls, or truncated.
+    /// Recover complete tool calls leaked into the text channel as template
+    /// markup (see `text_toolcall`): the text is nothing but call blocks the
+    /// provider's envelope failed to convert. Names must resolve to
+    /// registered tools and arguments must satisfy the schema's required
+    /// fields — anything less keeps the old fall-through.
+    async fn recover_text_leaked_calls(
+        &self,
+        turn_ctx: &TurnCtx<'_>,
+        full_text: &str,
+    ) -> AgentResult<Option<Vec<Action>>> {
+        // A budget-cut finish truncates markup and prose together — salvage
+        // there is pointless (same rule as the truncation guard's harvest).
+        if turn_ctx.finish_reason.is_truncated() {
+            return Ok(None);
+        }
+        let Some(leaked) = super::text_toolcall::harvest_pure_markup(full_text) else {
+            return Ok(None);
+        };
+        let mut actions = Vec::new();
+        for call in leaked {
+            let Some(schema) = self.tool_engine.tool_schema(&call.name).await else {
+                tracing::warn!(
+                    session_id = turn_ctx.session_id.id,
+                    turn = turn_ctx.turn_count,
+                    tool = %call.name,
+                    "leaked text-channel call names an unregistered tool — not recovered"
+                );
+                continue;
+            };
+            let Some(args_json) = super::text_toolcall::build_arguments(&call, Some(&schema))
+            else {
+                tracing::debug!(
+                    session_id = turn_ctx.session_id.id,
+                    turn = turn_ctx.turn_count,
+                    tool = %call.name,
+                    "leaked text-channel call missing required fields — not recovered"
+                );
+                continue;
+            };
+            let id = format!("call_recovered_{}_{}", turn_ctx.turn_count, actions.len());
+            actions.push(Action::from_tool_call(id, call.name.clone(), args_json));
+        }
+        if actions.is_empty() {
+            return Ok(None);
+        }
+        tracing::info!(
+            session_id = turn_ctx.session_id.id,
+            turn = turn_ctx.turn_count,
+            recovered = actions.len(),
+            "tool call leaked into the text channel — executing the recovered call instead of ending the turn"
+        );
+        Ok(Some(actions))
+    }
+
     async fn handle_finish_anomaly(
         &self,
         turn_ctx: &TurnCtx<'_>,

@@ -33,6 +33,7 @@ mod event_order;
 mod guard_effects;
 mod guards;
 mod integrity_retry;
+mod markup_recovery;
 mod middleware;
 mod notice_pump;
 mod resume_code_backend;
@@ -254,6 +255,37 @@ impl Tool for EchoTool {
     async fn call(&self, args: &Value, _ctx: &ToolContext) -> AgentResult<Vec<Content>> {
         let text = args.get("text").and_then(Value::as_str).unwrap_or("");
         Ok(vec![Content::text(format!("echo: {text}"))])
+    }
+}
+
+/// Stand-in for the product's Shell tool — the verbatim MiniMax leak of
+/// session 20261230_083d7cee addresses `Shell` with `command` + `purpose`.
+struct ShellLikeTool;
+
+#[async_trait]
+impl Tool for ShellLikeTool {
+    fn name(&self) -> &'static str {
+        "Shell"
+    }
+
+    fn description(&self) -> &'static str {
+        "Run a shell command"
+    }
+
+    fn schema(&self) -> Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" },
+                "purpose": { "type": "string" },
+            },
+            "required": ["command", "purpose"]
+        })
+    }
+
+    async fn call(&self, args: &Value, _ctx: &ToolContext) -> AgentResult<Vec<Content>> {
+        let cmd = args.get("command").and_then(Value::as_str).unwrap_or("");
+        Ok(vec![Content::text(format!("ran: {cmd}"))])
     }
 }
 
