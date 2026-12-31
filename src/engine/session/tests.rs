@@ -536,3 +536,67 @@ fn push_tool_result_carries_the_tool_name() {
         other => panic!("expected Tool message, got {other:?}"),
     }
 }
+
+/// Value: protects=record imitate-safety — the sanitizer runs at every
+/// ingestion point (live push and restore), so the model never sees its own
+/// unparsed call markup back (session 20261230_083d7cee leak-rate
+/// quadrupling on stale blobs); fails_when=a pushed or restored Assistant
+/// message keeps its markup. why_new=the sanitizer is new. seam=session.
+#[test]
+fn leaked_call_markup_scrubbed_on_push_and_restore() {
+    // One MiniMax native call block with the observed closer drift; brackets
+    // escaped so this file never carries literal tag sequences.
+    let sep = "]<]minimax[>[";
+    let block = format!(
+        "{sep}\u{3c}invoke name=\"Shell\">{sep}\u{3c}command>echo hi\
+         {sep}\u{3c}/command>{sep}\u{3c}/invoke>"
+    );
+
+    // Live push: pure markup with tool calls → content dropped, calls kept.
+    let mut s = make_session();
+    s.push_assistant_tool_calls(
+        &[(
+            "call_1".into(),
+            "Shell".into(),
+            "{\"command\":\"echo hi\"}".into(),
+        )],
+        None,
+        Some(block.clone()),
+    );
+    match &s.chat_messages()[0] {
+        ChatMessage::Assistant {
+            content,
+            tool_calls,
+            ..
+        } => {
+            assert_eq!(*content, None, "markup must not survive the push");
+            assert!(tool_calls.is_some(), "the calls carry the intent");
+        }
+        other => panic!("expected Assistant, got {other:?}"),
+    }
+
+    // Live push: pure markup WITHOUT calls → marker, never the raw block.
+    let mut s = make_session();
+    s.push_message(MessageRole::Assistant, block.clone());
+    match &s.chat_messages()[0] {
+        ChatMessage::Assistant { content, .. } => {
+            let c = content.as_deref().unwrap_or_default();
+            assert!(!c.contains("minimax"), "markup must be gone: {c}");
+            assert!(c.contains("tool-call text omitted"), "marker expected: {c}");
+        }
+        other => panic!("expected Assistant, got {other:?}"),
+    }
+
+    // Restore: the same scrub runs over loaded history.
+    let mut s = make_session();
+    s.set_chat_messages(vec![ChatMessage::assistant(format!(
+        "先看下。{block} 好了。"
+    ))])
+    .expect("valid after scrub");
+    match &s.chat_messages()[0] {
+        ChatMessage::Assistant { content, .. } => {
+            assert_eq!(content.as_deref(), Some("先看下。 好了。"));
+        }
+        other => panic!("expected Assistant, got {other:?}"),
+    }
+}

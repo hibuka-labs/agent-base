@@ -18,7 +18,7 @@ mod llm_engine;
 mod message_queue;
 mod notify;
 mod plan_runner;
-mod react;
+pub(crate) mod react;
 mod session_manager;
 mod tool_engine;
 

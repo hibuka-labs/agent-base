@@ -371,25 +371,53 @@ pub fn harvest_pure_markup(text: &str) -> Option<Vec<HarvestedCall>> {
 /// separators, and whitespace — no prose at all.
 pub fn is_pure_markup(text: &str) -> bool {
     let mut rest = text;
-    loop {
-        let tool = rest.find(OPEN).map(|i| (i, span_end(rest, i, OPEN, CLOSE)));
-        let invoke = rest
-            .find(INVOKE_OPEN)
-            .map(|i| (i, span_end(rest, i, INVOKE_OPEN, INVOKE_CLOSE)));
-        let next = match (tool, invoke) {
-            (None, None) => break,
-            (Some(t), None) => Some(t),
-            (None, Some(i)) => Some(i),
-            (Some(t), Some(i)) => Some(if t.0 <= i.0 { t } else { i }),
-        };
-        let (start, end) = next.expect("one span is present");
-        if end <= start {
-            break; // Defensive: never loop on a zero-length span
-        }
+    while let Some((_, end)) = first_block_span(rest) {
         rest = &rest[end..];
     }
     let residue = rest.replace(MINIMAX_SEP, "");
     residue.chars().all(char::is_whitespace)
+}
+
+/// Remove every leaked tool-call markup block (both grammars) and every
+/// MiniMax separator from `text`, keeping the surrounding prose.
+/// Returns `None` when the text carries no markup (callers skip the rewrite).
+///
+/// This is the history-side sanitizer: the model must never see its own
+/// unparsed call markup in context — it imitates the shape back (session
+/// 20261230_083d7cee: the leak rate quadrupled while two stale leak blobs
+/// sat in history) — and the transcript must never show it as prose.
+pub fn strip_call_markup(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut removed = 0usize;
+    while let Some((start, end)) = first_block_span(rest) {
+        out.push_str(&rest[..start]);
+        rest = &rest[end..];
+        removed += 1;
+    }
+    out.push_str(rest);
+    if removed == 0 && !out.contains(MINIMAX_SEP) {
+        return None;
+    }
+    Some(out.replace(MINIMAX_SEP, ""))
+}
+
+/// The first tool-call markup block in `text` — either grammar — as
+/// `(start, end)` byte offsets (`end` exclusive). Blocks run from their
+/// opener to the closing tag (inclusive), the next block's start, or the end
+/// of the text (leaked blocks are often cut off) — the same boundaries
+/// [`harvest`] uses.
+fn first_block_span(text: &str) -> Option<(usize, usize)> {
+    let tool = text.find(OPEN).map(|i| (i, span_end(text, i, OPEN, CLOSE)));
+    let invoke = text
+        .find(INVOKE_OPEN)
+        .map(|i| (i, span_end(text, i, INVOKE_OPEN, INVOKE_CLOSE)));
+    match (tool, invoke) {
+        (None, None) => None,
+        (Some(t), None) => Some(t),
+        (None, Some(i)) => Some(i),
+        (Some(t), Some(i)) => Some(if t.0 <= i.0 { t } else { i }),
+    }
 }
 
 /// End of the block starting at `start`: the closing tag (inclusive), the
@@ -750,5 +778,38 @@ mid<tool_call><function=a_tool><parameter=x>2</tool_call>";
         assert!(harvest_pure_markup(&format!("这个格式长这样：{block} 看到了吗")).is_none());
         // Plain prose — nothing to recover.
         assert!(harvest_pure_markup("普通正文，没有调用。").is_none());
+    }
+
+    /// Value: protects=the record's imitate-safety — leaked call markup must
+    /// never reach the model's context or the transcript (session
+    /// 20261230_083d7cee: the leak rate quadrupled while two stale leak blobs
+    /// sat in history); fails_when=markup survives the scrub or prose is
+    /// eaten along with it. why_new=the history-side sanitizer is new.
+    /// seam=record ingestion.
+    #[test]
+    fn strip_call_markup_removes_blocks_keeps_prose() {
+        let block = minimax_block(
+            "Shell",
+            &[("command", "echo hi"), ("purpose", "resume")],
+            true,
+        );
+        // Pure markup → everything gone.
+        assert_eq!(strip_call_markup(&block).as_deref(), Some(""));
+        // Prose + markup → prose kept, block and separators gone.
+        let mixed = format!("好的，我来查。{block} 继续。");
+        assert_eq!(
+            strip_call_markup(&mixed).as_deref(),
+            Some("好的，我来查。 继续。")
+        );
+        // The other grammar goes too (a call block mid-prose). Built from
+        // escapes — tag-shaped literals must never be copied from rendered
+        // output (this pipeline's display drops them; hex-verified).
+        let old_style =
+            "前言\u{3c}tool_call>\u{3c}function=Shell>\u{3c}parameter=command>echo hi\
+             \u{3c}/tool_call>后记";
+        let cleaned = strip_call_markup(old_style).expect("removes the block");
+        assert_eq!(cleaned, "前言后记");
+        // No markup → no rewrite at all.
+        assert_eq!(strip_call_markup("普通正文，没有调用。"), None);
     }
 }

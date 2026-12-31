@@ -170,6 +170,16 @@ impl AgentSession {
         self.always_allowed_actions.insert(action_key.into());
     }
 
+    /// Push one already-built message. Every model-authored message enters
+    /// the record through here — the sanitizer's single chokepoint (same
+    /// doctrine as the truncated-args `{}` scrub: every shape the record
+    /// stores must be safe for the model to imitate).
+    pub fn push_chat_message(&mut self, message: ChatMessage) {
+        let mut message = message;
+        scrub_leaked_call_markup(&mut message);
+        self.chat_messages.push(message);
+    }
+
     pub fn push_message(&mut self, role: MessageRole, content: impl Into<String>) {
         let content = content.into();
         let chat_msg = match role {
@@ -178,7 +188,7 @@ impl AgentSession {
             MessageRole::Assistant => ChatMessage::assistant(content),
             MessageRole::Tool => ChatMessage::tool(String::new(), content),
         };
-        self.chat_messages.push(chat_msg);
+        self.push_chat_message(chat_msg);
     }
 
     /// Push a message as ephemeral (user/system only): the LLM sees it this
@@ -237,8 +247,7 @@ impl AgentSession {
         content: impl Into<String>,
         reasoning: impl Into<String>,
     ) {
-        self.chat_messages
-            .push(ChatMessage::assistant_with_reasoning(content, reasoning));
+        self.push_chat_message(ChatMessage::assistant_with_reasoning(content, reasoning));
     }
 
     pub fn push_user_message_with_images(
@@ -330,12 +339,6 @@ impl AgentSession {
         self.push_chat_message(Self::render_assistant_tool_calls(
             tool_calls, reasoning, content,
         ));
-    }
-
-    /// Push one already-built message — the kernel's verbatim push for
-    /// backend-rendered history ([`crate::types::Observation::history_messages`]).
-    pub fn push_chat_message(&mut self, message: ChatMessage) {
-        self.chat_messages.push(message);
     }
 
     pub fn push_tool_result(&mut self, tool_call_id: &str, content: impl Into<String>) {
@@ -486,6 +489,10 @@ impl AgentSession {
     /// Recounting here would also deflate the total after compaction and lie
     /// for restored histories that carry synthesized "已中断/未执行" results.
     pub fn set_chat_messages(&mut self, messages: Vec<ChatMessage>) -> Result<(), String> {
+        let mut messages = messages;
+        for m in &mut messages {
+            scrub_leaked_call_markup(m);
+        }
         validate_message_sequence(&messages)?;
         self.chat_messages = messages;
         Ok(())
@@ -595,3 +602,43 @@ mod validate_tests;
 
 #[cfg(test)]
 mod proptest_tests;
+
+/// What the record shows when a message turned out to be nothing but leaked
+/// call markup and no tool calls carry the intent: honest for the model to
+/// imitate (it explains the gap) and never a call.
+const LEAKED_MARKUP_OMITTED: &str =
+    "(leaked tool-call text omitted — re-issue the call as a tool call if still needed)";
+
+/// Strip leaked tool-call markup from a model-authored message before it
+/// enters the record. Prose keeps its content minus the markup; a message
+/// that was only markup becomes empty content when tool calls carry the
+/// intent, or [`LEAKED_MARKUP_OMITTED`] when the call is gone entirely.
+/// User and tool messages are never touched — the model's own output is
+/// what gets sanitized (same rule as the truncated-args scrub).
+fn scrub_leaked_call_markup(msg: &mut ChatMessage) {
+    let ChatMessage::Assistant {
+        content,
+        tool_calls,
+        ..
+    } = msg
+    else {
+        return;
+    };
+    let Some(text) = content.take() else {
+        return;
+    };
+    match super::runtime::react::text_toolcall::strip_call_markup(&text) {
+        None => *content = Some(text),
+        Some(cleaned) => {
+            *content = if cleaned.trim().is_empty() {
+                if tool_calls.is_some() {
+                    None
+                } else {
+                    Some(LEAKED_MARKUP_OMITTED.to_string())
+                }
+            } else {
+                Some(cleaned)
+            };
+        }
+    }
+}

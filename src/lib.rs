@@ -68,6 +68,10 @@ pub use tool::{
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
+/// Text-channel leak sanitizers (see `text_toolcall`): persistence and
+/// display layers scrub the model's unparsed call markup with these so the
+/// shape never reaches the model's context or the transcript.
+pub use engine::runtime::react::text_toolcall::{is_pure_markup, strip_call_markup};
 pub use types::{RuntimeEvent, UserEvent};
 
 // ---------------------------------------------------------------------------

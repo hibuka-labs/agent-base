@@ -9,7 +9,7 @@ mod pipeline;
 pub mod react_loop_guard;
 mod recovery;
 pub mod repeat_tool_limit;
-mod runtime;
+pub(crate) mod runtime;
 mod safety;
 mod session;
 mod session_store;
