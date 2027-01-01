@@ -3,7 +3,7 @@ mod approval;
 mod checkpoint;
 mod config;
 mod error;
-mod events;
+pub mod events;
 mod finish_reason;
 mod interaction;
 mod message;

@@ -34,12 +34,14 @@ impl ToolEngine {
         );
 
         // Emit ActionStarted via internal EventBus
+        let tool_started = std::time::Instant::now();
         self.event_bus.emit(RuntimeEvent::ActionStarted {
             session_id: session_id.clone(),
             tool_name: name.to_string(),
             args_json: tool_args_json.to_string(),
             agent_id: None,
             trace_id: None,
+            at_ms: Some(crate::types::events::now_ms()),
         });
         {
             let mut cb = on_event.lock().unwrap();
@@ -154,6 +156,9 @@ impl ToolEngine {
                             trace_id: None,
                             denied: false,
                             details: None,
+                            at_ms: Some(crate::types::events::now_ms()),
+                            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+                            status: Some("error".into()),
                         });
                         // Use `let _ =` to avoid masking the original tool error
                         // if the event callback fails
@@ -191,6 +196,9 @@ impl ToolEngine {
             trace_id: None,
             denied: false,
             details: content_details(&tool_result),
+            at_ms: Some(crate::types::events::now_ms()),
+            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+            status: Some("ok".into()),
         });
         {
             let mut cb = on_event.lock().unwrap();
@@ -330,6 +338,11 @@ impl ToolEngine {
                     trace_id: None,
                     denied: true,
                     details: None,
+                    at_ms: Some(crate::types::events::now_ms()),
+                    // The approval fn has no call timer; the denied flag
+                    // carries the semantics.
+                    duration_ms: None,
+                    status: None,
                 });
                 let _ = {
                     let mut cb = on_event.lock().unwrap();

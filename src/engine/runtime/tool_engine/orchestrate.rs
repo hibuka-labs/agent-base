@@ -184,6 +184,7 @@ impl ToolEngine {
                     // shared state touched across the await points is behind
                     // tokio RwLock / std Mutex guards that are released on
                     // unwind, never left poisoned-in-use by this code path.
+                    let tool_started = std::time::Instant::now();
                     let result = std::panic::AssertUnwindSafe(Self::execute_tool_static(
                         &self_tools,
                         &self_pipeline,
@@ -228,6 +229,9 @@ impl ToolEngine {
                             trace_id: None,
                             denied: false,
                             details: None,
+                            at_ms: Some(crate::types::events::now_ms()),
+                            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+                            status: Some("error".into()),
                         });
                         Err(AgentError::ToolExecution {
                             name: name.to_string(),
@@ -298,12 +302,14 @@ impl ToolEngine {
         );
 
         // Emit ActionStarted via internal EventBus
+        let tool_started = std::time::Instant::now();
         event_bus.emit(RuntimeEvent::ActionStarted {
             session_id: session_id.clone(),
             tool_name: name.to_string(),
             args_json: tool_args_json.to_string(),
             agent_id: None,
             trace_id: None,
+            at_ms: Some(crate::types::events::now_ms()),
         });
         // NOTE: No drain here — orchestrate drains after join_all.
 
@@ -422,6 +428,9 @@ impl ToolEngine {
                             trace_id: None,
                             denied: false,
                             details: None,
+                            at_ms: Some(crate::types::events::now_ms()),
+                            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+                            status: Some("error".into()),
                         });
                         // NOTE: No drain here — orchestrate drains after join_all.
                         return Err(AgentError::ToolExecution {
@@ -454,6 +463,9 @@ impl ToolEngine {
             trace_id: None,
             denied: false,
             details: content_details(&tool_result),
+            at_ms: Some(crate::types::events::now_ms()),
+            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+            status: Some("ok".into()),
         });
         // NOTE: No drain here — orchestrate drains after join_all.
         // Draining here would require holding the shared event_rx lock,

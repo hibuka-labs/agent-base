@@ -107,6 +107,11 @@ impl<'c> ToolCallExecutor<'c> {
                     trace_id: None,
                     denied: false,
                     details: None,
+                    at_ms: Some(crate::types::events::now_ms()),
+                    // Recovery sites fire after the failure is known — the
+                    // call's own duration is not in scope here.
+                    duration_ms: None,
+                    status: Some("error".into()),
                 });
                 self.core
                     .with_session_mut(session_id, |session| {
@@ -179,6 +184,9 @@ impl<'c> ToolCallExecutor<'c> {
                     trace_id: None,
                     denied: false,
                     details: None,
+                    at_ms: Some(crate::types::events::now_ms()),
+                    duration_ms: None,
+                    status: Some("error".into()),
                 });
 
                 self.core

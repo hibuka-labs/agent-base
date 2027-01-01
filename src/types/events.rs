@@ -105,6 +105,10 @@ pub enum RuntimeEvent {
         agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trace_id: Option<String>,
+        /// Wall-clock unix ms when the tool actually started (streaming
+        /// drafts have no start; this does). None = unknown/legacy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
     },
     /// A corrupt tool-call batch was discarded whole and the LLM re-asked
     /// (turn-as-transaction). Carries the discarded response so the session's
@@ -145,6 +149,15 @@ pub enum RuntimeEvent {
         /// Carried through to UI consumers; never sent to the LLM.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         details: Option<Value>,
+        /// Wall-clock unix ms when the tool finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+        /// Wall time of the call, as measured at the execution site.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        /// `"ok"` / `"error"` — approval denials are the `denied` flag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
     },
     AwaitingApproval {
         session_id: SessionId,
@@ -278,6 +291,15 @@ impl RuntimeEvent {
     }
 }
 
+/// Wall-clock unix ms (event timestamps; the events carry their own time —
+/// turn logs serialize at turn end, so stamping there would be a lie).
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +309,42 @@ mod tests {
 
     fn sid(id: u64) -> SessionId {
         SessionId::new(id)
+    }
+
+    #[test]
+    fn action_events_carry_timing_fields() {
+        let started = RuntimeEvent::ActionStarted {
+            session_id: sid(1),
+            tool_name: "t".into(),
+            args_json: "{}".into(),
+            agent_id: None,
+            trace_id: None,
+            at_ms: Some(1_798_765_272_232),
+        };
+        // 事件序列化在 phi-agent/event_log.rs；此处只测字段存在
+        assert!(matches!(
+            started,
+            RuntimeEvent::ActionStarted { at_ms: Some(_), .. }
+        ));
+        let finished = RuntimeEvent::ActionFinished {
+            session_id: sid(1),
+            tool_name: "t".into(),
+            summary: "s".into(),
+            agent_id: None,
+            trace_id: None,
+            denied: false,
+            details: None,
+            at_ms: Some(1_798_765_272_999),
+            duration_ms: Some(767),
+            status: Some("ok".into()),
+        };
+        assert!(matches!(
+            finished,
+            RuntimeEvent::ActionFinished {
+                duration_ms: Some(767),
+                ..
+            }
+        ));
     }
 
     fn approval_request() -> ApprovalRequest {
@@ -362,6 +420,7 @@ mod tests {
                 args_json: "{}".into(),
                 agent_id: Some("a".into()),
                 trace_id: Some("t".into()),
+                at_ms: None,
             },
             RuntimeEvent::ActionFinished {
                 session_id: sid(4),
@@ -371,6 +430,9 @@ mod tests {
                 trace_id: Some("t".into()),
                 denied: false,
                 details: None,
+                at_ms: None,
+                duration_ms: None,
+                status: None,
             },
             RuntimeEvent::AwaitingApproval {
                 session_id: sid(5),
@@ -451,6 +513,7 @@ mod tests {
                 args_json: "{}".into(),
                 agent_id: None,
                 trace_id: None,
+                at_ms: None,
             },
             RuntimeEvent::ActionFinished {
                 session_id: sid(4),
@@ -460,6 +523,9 @@ mod tests {
                 trace_id: None,
                 denied: false,
                 details: None,
+                at_ms: None,
+                duration_ms: None,
+                status: None,
             },
             RuntimeEvent::AwaitingApproval {
                 session_id: sid(5),
@@ -538,6 +604,7 @@ mod tests {
             args_json: "{}".into(),
             agent_id: Some("a".into()),
             trace_id: None,
+            at_ms: None,
         };
         let v = serde_json::to_value(&ev).unwrap();
         assert_eq!(v["runtimeEventType"], "actionStarted");
