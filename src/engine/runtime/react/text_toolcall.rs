@@ -804,8 +804,7 @@ mid<tool_call><function=a_tool><parameter=x>2</tool_call>";
         // The other grammar goes too (a call block mid-prose). Built from
         // escapes — tag-shaped literals must never be copied from rendered
         // output (this pipeline's display drops them; hex-verified).
-        let old_style =
-            "前言\u{3c}tool_call>\u{3c}function=Shell>\u{3c}parameter=command>echo hi\
+        let old_style = "前言\u{3c}tool_call>\u{3c}function=Shell>\u{3c}parameter=command>echo hi\
              \u{3c}/tool_call>后记";
         let cleaned = strip_call_markup(old_style).expect("removes the block");
         assert_eq!(cleaned, "前言后记");
